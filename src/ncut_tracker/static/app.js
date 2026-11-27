@@ -7,6 +7,7 @@
     coursePage: 1,
     dropSubject: "",
     dropTeacher: "",
+    dropDivision: "",
     dropClassName: "",
     dropOptions: null,
     filterOptions: null,
@@ -431,10 +432,27 @@
     if (p.endsWith("/api/analytics/drops")) {
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
       const all = bundle.courses || [];
+      const allDivisions = Array.from(new Set(all.map((x) => x.division_name).filter(Boolean))).sort();
       const allClassNames = Array.from(new Set(all.map((x) => String(x.class_name || "").trim()).filter(Boolean))).sort();
-      const baseAll = filterCourseListJs(all, { className: sp.get("class_name") || "" });
+      const divCls = {};
+      for (const item of all) {
+        const cn = String(item.class_name || "").trim();
+        if (item.division_name && cn) {
+          if (!divCls[item.division_name]) divCls[item.division_name] = new Set();
+          divCls[item.division_name].add(cn);
+        }
+      }
+      const divClsOut = {};
+      for (const [k, s] of Object.entries(divCls)) divClsOut[k] = Array.from(s).sort();
+
+      const baseAll = filterCourseListJs(all, {
+        division: sp.get("division") || "",
+        className: sp.get("class_name") || "",
+      });
       const options = buildOptionsFromCoursesJs(baseAll);
+      options.divisions = allDivisions;
       options.class_names = allClassNames;
+      options.division_classes = divClsOut;
       const subj = (sp.get("subject") || "").trim();
       const tch = (sp.get("teacher") || "").trim();
       const exact = options.subjects.includes(subj);
@@ -722,13 +740,40 @@
       : "已收錄資料";
   }
 
-  function syncClassDatalist(datalistId, divisionVal, filterOpts) {
-    const el = $(datalistId);
+  function syncClassSelect(selectId, divisionVal, filterOpts) {
+    const el = $(selectId);
     if (!el || !filterOpts) return;
-    const list = divisionVal
-      ? filterOpts.division_classes?.[divisionVal] || []
-      : filterOpts.class_names || [];
-    el.innerHTML = list.map((cn) => `<option value="${escapeHtml(cn)}"></option>`).join("");
+    const prev = el.value;
+    const divMap = filterOpts.division_classes || {};
+    const allList = filterOpts.class_names || [];
+
+    if (divisionVal) {
+      const list = divMap[divisionVal] || [];
+      el.innerHTML =
+        `<option value="">全部班級（${list.length}）</option>` +
+        list.map((cn) => `<option value="${escapeHtml(cn)}">${escapeHtml(cn)}</option>`).join("");
+      el.value = list.includes(prev) ? prev : "";
+      return;
+    }
+
+    const grouped = Object.entries(divMap).sort((a, b) => a[0].localeCompare(b[0], "zh-Hant"));
+    let html = `<option value="">全部班級（${allList.length}）</option>`;
+    const assigned = new Set();
+    for (const [dv, list] of grouped) {
+      if (!list.length) continue;
+      list.forEach((cn) => assigned.add(cn));
+      html += `<optgroup label="${escapeHtml(dv)}（${list.length}）">`;
+      html += list.map((cn) => `<option value="${escapeHtml(cn)}">${escapeHtml(cn)}</option>`).join("");
+      html += `</optgroup>`;
+    }
+    const rest = allList.filter((cn) => !assigned.has(cn));
+    if (rest.length) {
+      html += `<optgroup label="其他班級（${rest.length}）">`;
+      html += rest.map((cn) => `<option value="${escapeHtml(cn)}">${escapeHtml(cn)}</option>`).join("");
+      html += `</optgroup>`;
+    }
+    el.innerHTML = html;
+    el.value = allList.includes(prev) ? prev : "";
   }
 
   function syncFilterDropdowns(filterOpts) {
@@ -749,23 +794,37 @@
         courseTypes.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
       if (courseTypes.includes(prev)) el.value = prev;
     }
-    syncClassDatalist("dlOvClasses", $("ovDivisionFilter").value, filterOpts);
-    syncClassDatalist("dlCourseClasses", $("courseDivisionFilter").value, filterOpts);
-    syncClassDatalist("dlHmClasses", $("hmDivisionFilter").value, filterOpts);
+    syncClassSelect("ovClassFilter", $("ovDivisionFilter").value, filterOpts);
+    syncClassSelect("courseClassFilter", $("courseDivisionFilter").value, filterOpts);
+    syncClassSelect("hmClassFilter", $("hmDivisionFilter").value, filterOpts);
+  }
+
+  async function ensureFilterOptionsLoaded() {
+    if (state.filterOptions) return;
+    const ov = await apiFetch(
+      `/api/analytics/overview?schyy=${state.currentSchyy}&smt=${state.currentSmt}`
+    );
+    if (ov?.filter_options) {
+      syncFilterDropdowns(ov.filter_options);
+    }
   }
 
   async function refreshActiveTab() {
     if (state.activeTab === "overview") await loadOverview();
-    else if (state.activeTab === "courses") await loadCourses();
-    else if (state.activeTab === "rankings") await loadRankings();
-    else if (state.activeTab === "heatmap") await loadHeatmap();
-    else if (state.activeTab === "historical") await loadHistorical();
+    else if (state.activeTab === "courses") {
+      await ensureFilterOptionsLoaded();
+      await loadCourses();
+    } else if (state.activeTab === "rankings") await loadRankings();
+    else if (state.activeTab === "heatmap") {
+      await ensureFilterOptionsLoaded();
+      await loadHeatmap();
+    } else if (state.activeTab === "historical") await loadHistorical();
   }
 
   async function loadOverview() {
     const div = encodeURIComponent($("ovDivisionFilter").value);
     const ct = encodeURIComponent($("ovCourseTypeFilter").value);
-    const cls = encodeURIComponent($("ovClassFilter").value.trim());
+    const cls = encodeURIComponent($("ovClassFilter").value);
     const data = await apiFetch(
       `/api/analytics/overview?schyy=${state.currentSchyy}&smt=${state.currentSmt}&division=${div}&course_type=${ct}&class_name=${cls}`
     );
@@ -1062,16 +1121,27 @@
       smt: state.currentSmt,
       subject: state.dropSubject,
       teacher: state.dropTeacher,
+      division: state.dropDivision,
       class_name: state.dropClassName,
     });
     const data = await apiFetch(`/api/analytics/drops?${params.toString()}`);
-    syncDropSelectors(data.options || {});
-    $("dlDropClasses").innerHTML = (data.options?.class_names || [])
-      .map((cn) => `<option value="${escapeHtml(cn)}"></option>`)
-      .join("");
+    const opts = data.options || {};
+    const divEl = $("dropDivisionFilter");
+    const divs = opts.divisions || [];
+    divEl.innerHTML = `<option value="">全部學制</option>` +
+      divs.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("");
+    divEl.value = divs.includes(state.dropDivision) ? state.dropDivision : "";
+    state.dropDivision = divEl.value;
+
+    $("dropClassFilter").value = state.dropClassName;
+    syncClassSelect("dropClassFilter", state.dropDivision, opts);
+    state.dropClassName = $("dropClassFilter").value;
+
+    syncDropSelectors(opts);
 
     const s = data.summary;
     const filterDesc = [
+      state.dropDivision ? `學制：${state.dropDivision}` : "全部學制",
       state.dropClassName ? `班級：${state.dropClassName}` : "全部班級",
       state.dropSubject ? `科目：${state.dropSubject}` : "全部科目",
       state.dropTeacher ? `老師：${state.dropTeacher}` : "全部老師",
@@ -1614,8 +1684,10 @@
       state.coursePage = 1;
       state.dropSubject = "";
       state.dropTeacher = "";
+      state.dropDivision = "";
       state.dropClassName = "";
-      for (const id of ["ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter"]) {
+      state.filterOptions = null;
+      for (const id of ["ovDivisionFilter", "courseDivisionFilter", "hmDivisionFilter", "dropDivisionFilter", "ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter"]) {
         if ($(id)) $(id).value = "";
       }
       const selectedSem = state.semesters.find((item) => `${item.schyy}:${item.smt}` === `${y}:${s}`);
@@ -1641,38 +1713,30 @@
     });
 
     $("ovDivisionFilter").addEventListener("change", () => {
-      syncClassDatalist("dlOvClasses", $("ovDivisionFilter").value, state.filterOptions);
+      syncClassSelect("ovClassFilter", $("ovDivisionFilter").value, state.filterOptions);
       loadOverview().catch((e) => showToast(e.message, true));
     });
+    $("ovClassFilter").addEventListener("change", () =>
+      loadOverview().catch((e) => showToast(e.message, true))
+    );
     $("ovCourseTypeFilter").addEventListener("change", () =>
       loadOverview().catch((e) => showToast(e.message, true))
     );
 
-    let ovClassTimer = null;
-    const triggerOvClass = () => {
-      clearTimeout(ovClassTimer);
-      ovClassTimer = setTimeout(() => loadOverview().catch((e) => showToast(e.message, true)), 220);
-    };
-    $("ovClassFilter").addEventListener("input", triggerOvClass);
-    $("ovClassFilter").addEventListener("change", triggerOvClass);
-
     let searchTimer = null;
-    const triggerCourseSearch = () => {
+    $("courseSearchInput").addEventListener("input", () => {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
         state.coursePage = 1;
         loadCourses().catch((e) => showToast(e.message, true));
       }, 220);
-    };
-    $("courseSearchInput").addEventListener("input", triggerCourseSearch);
-    $("courseClassFilter").addEventListener("input", triggerCourseSearch);
-    $("courseClassFilter").addEventListener("change", triggerCourseSearch);
+    });
     $("courseDivisionFilter").addEventListener("change", () => {
-      syncClassDatalist("dlCourseClasses", $("courseDivisionFilter").value, state.filterOptions);
+      syncClassSelect("courseClassFilter", $("courseDivisionFilter").value, state.filterOptions);
       state.coursePage = 1;
       loadCourses().catch((e) => showToast(e.message, true));
     });
-    for (const id of ["courseTypeFilter", "courseStatusFilter", "courseSortSelect"]) {
+    for (const id of ["courseClassFilter", "courseTypeFilter", "courseStatusFilter", "courseSortSelect"]) {
       $(id).addEventListener("change", () => {
         state.coursePage = 1;
         loadCourses().catch((e) => showToast(e.message, true));
@@ -1696,16 +1760,15 @@
       });
     }
 
-    let dropClassTimer = null;
-    const triggerDropClass = () => {
-      clearTimeout(dropClassTimer);
-      dropClassTimer = setTimeout(() => {
-        state.dropClassName = $("dropClassFilter").value.trim();
-        loadDropAnalysis().catch((err) => showToast(err.message, true));
-      }, 220);
-    };
-    $("dropClassFilter").addEventListener("input", triggerDropClass);
-    $("dropClassFilter").addEventListener("change", triggerDropClass);
+    $("dropDivisionFilter").addEventListener("change", (e) => {
+      state.dropDivision = e.target.value;
+      state.dropClassName = "";
+      loadDropAnalysis().catch((err) => showToast(err.message, true));
+    });
+    $("dropClassFilter").addEventListener("change", (e) => {
+      state.dropClassName = e.target.value;
+      loadDropAnalysis().catch((err) => showToast(err.message, true));
+    });
 
     $("dropSubjectSelect").addEventListener("change", (e) => {
       state.dropSubject = e.target.value;
@@ -1718,7 +1781,9 @@
     $("btnDropReset").addEventListener("click", () => {
       state.dropSubject = "";
       state.dropTeacher = "";
+      state.dropDivision = "";
       state.dropClassName = "";
+      $("dropDivisionFilter").value = "";
       $("dropClassFilter").value = "";
       loadDropAnalysis().catch((err) => showToast(err.message, true));
     });
@@ -1755,16 +1820,12 @@
       loadHeatmap().catch((e) => showToast(e.message, true))
     );
     $("hmDivisionFilter").addEventListener("change", () => {
-      syncClassDatalist("dlHmClasses", $("hmDivisionFilter").value, state.filterOptions);
+      syncClassSelect("hmClassFilter", $("hmDivisionFilter").value, state.filterOptions);
       loadHeatmap().catch((e) => showToast(e.message, true));
     });
-    let hmClassTimer = null;
-    const triggerHmClass = () => {
-      clearTimeout(hmClassTimer);
-      hmClassTimer = setTimeout(() => loadHeatmap().catch((e) => showToast(e.message, true)), 220);
-    };
-    $("hmClassFilter").addEventListener("input", triggerHmClass);
-    $("hmClassFilter").addEventListener("change", triggerHmClass);
+    $("hmClassFilter").addEventListener("change", () =>
+      loadHeatmap().catch((e) => showToast(e.message, true))
+    );
 
     $("btnHistSearch").addEventListener("click", () => loadHistorical().catch((e) => showToast(e.message, true)));
 

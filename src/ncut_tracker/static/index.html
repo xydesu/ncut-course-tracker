@@ -63,15 +63,16 @@
             </select>
           </label>
           <label class="control-group">
+            <span class="control-label">班級選擇</span>
+            <select id="ovClassFilter" class="select-input">
+              <option value="">全部班級</option>
+            </select>
+          </label>
+          <label class="control-group">
             <span class="control-label">修別篩選</span>
             <select id="ovCourseTypeFilter" class="select-input">
               <option value="">全部修別</option>
             </select>
-          </label>
-          <label class="control-group">
-            <span class="control-label">班級選擇</span>
-            <input id="ovClassFilter" type="search" list="dlOvClasses" class="text-input" placeholder="全部班級（可輸入搜尋）" />
-            <datalist id="dlOvClasses"></datalist>
           </label>
           <span id="ovLastUpdated" class="meta-note"></span>
         </div>
@@ -153,8 +154,9 @@
           <select id="courseDivisionFilter" class="select-input">
             <option value="">全部學制</option>
           </select>
-          <input id="courseClassFilter" type="search" list="dlCourseClasses" class="text-input" placeholder="全部班級（可輸入）" />
-          <datalist id="dlCourseClasses"></datalist>
+          <select id="courseClassFilter" class="select-input">
+            <option value="">全部班級</option>
+          </select>
           <select id="courseTypeFilter" class="select-input">
             <option value="">全部修別</option>
           </select>
@@ -223,9 +225,16 @@
           </div>
           <div class="filter-bar">
             <label class="control-group">
+              <span class="control-label">選擇學制</span>
+              <select id="dropDivisionFilter" class="select-input">
+                <option value="">全部學制</option>
+              </select>
+            </label>
+            <label class="control-group">
               <span class="control-label">選擇班級</span>
-              <input id="dropClassFilter" type="search" list="dlDropClasses" class="text-input" placeholder="全部班級（可輸入）" />
-              <datalist id="dlDropClasses"></datalist>
+              <select id="dropClassFilter" class="select-input">
+                <option value="">全部班級</option>
+              </select>
             </label>
             <label class="control-group">
               <span class="control-label">選擇科目</span>
@@ -428,8 +437,9 @@
           </label>
           <label class="control-group">
             <span class="control-label">班級選擇</span>
-            <input id="hmClassFilter" type="search" list="dlHmClasses" class="text-input" placeholder="全部班級（可輸入）" />
-            <datalist id="dlHmClasses"></datalist>
+            <select id="hmClassFilter" class="select-input">
+              <option value="">全部班級</option>
+            </select>
           </label>
           <span class="meta-note">點擊任一時段格可檢視該時段熱門課程名單</span>
         </div>

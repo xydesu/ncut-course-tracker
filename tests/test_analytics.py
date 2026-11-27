@@ -321,10 +321,14 @@ def test_class_name_filtering_across_endpoints(tmp_path: Path) -> None:
     assert ov_cls["kpis"]["total_courses"] == 1
     assert ov_cls["kpis"]["total_registered"] == 45
 
-    drops_cls = compute_drop_analysis(db_path, schyy="115", smt="1", class_name="夜四子")
+    drops_cls = compute_drop_analysis(db_path, schyy="115", smt="1", division="四技進修部", class_name="夜四子三甲")
     assert drops_cls["summary"]["course_count"] == 1
     assert drops_cls["options"]["subjects"] == ["微處理機"]
-    assert drops_cls["options"]["class_names"] == ["四子二甲", "夜四子三甲"]
+    assert drops_cls["options"]["divisions"] == ["四技日間部", "四技進修部"]
+    assert drops_cls["options"]["division_classes"] == {
+        "四技日間部": ["四子二甲"],
+        "四技進修部": ["夜四子三甲"],
+    }
 
     hm_cls = compute_heatmap(db_path, schyy="115", smt="1", class_name="四子二甲")
     mon_p2 = next(c for c in hm_cls["cells"] if c["day"] == "一" and c["period"] == 2)

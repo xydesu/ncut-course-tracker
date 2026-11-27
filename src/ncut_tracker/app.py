@@ -190,6 +190,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         smt: str = Query(...),
         subject: str = Query(default=""),
         teacher: str = Query(default=""),
+        division: str = Query(default=""),
         class_name: str = Query(default=""),
     ) -> dict[str, Any]:
         return compute_drop_analysis(
@@ -198,6 +199,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             smt=smt,
             subject=subject,
             teacher=teacher,
+            division=division,
             class_name=class_name,
         )
 

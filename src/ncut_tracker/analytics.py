@@ -756,16 +756,29 @@ def compute_drop_analysis(
     smt: str,
     subject: str = "",
     teacher: str = "",
+    division: str = "",
     class_name: str = "",
 ) -> dict[str, Any]:
-    """針對單一學期內課程，依班級、科目與老師篩選並計算退選率與趨勢。"""
+    """針對單一學期內課程，依學制、班級、科目與老師篩選並計算退選率與趨勢。"""
     metrics, runs, snaps_by_code = build_semester_metrics(
         db_path, schyy=schyy, smt=smt
+    )
+    all_divisions = sorted(
+        {m["division_name"] for m in metrics if m.get("division_name")}
     )
     all_class_names = sorted(
         {m["class_name"].strip() for m in metrics if (m.get("class_name") or "").strip()}
     )
-    base_metrics = _filter_course_metrics(metrics, class_name=class_name)
+    division_classes_set: dict[str, set[str]] = defaultdict(set)
+    for m in metrics:
+        dv = m.get("division_name") or ""
+        cn = (m.get("class_name") or "").strip()
+        if dv and cn:
+            division_classes_set[dv].add(cn)
+
+    base_metrics = _filter_course_metrics(
+        metrics, division=division, class_name=class_name
+    )
 
     all_subjects_set: set[str] = set()
     all_teachers_set: set[str] = set()
@@ -877,11 +890,14 @@ def compute_drop_analysis(
         "smt": smt,
         "selected_subject": subj_q,
         "selected_teacher": tch_q,
+        "selected_division": division.strip(),
         "selected_class_name": class_name.strip(),
         "options": {
             "subjects": sorted(all_subjects_set),
             "teachers": sorted(all_teachers_set),
+            "divisions": all_divisions,
             "class_names": all_class_names,
+            "division_classes": {k: sorted(v) for k, v in division_classes_set.items()},
             "subject_teachers": {k: sorted(v) for k, v in subj_to_teachers.items()},
             "teacher_subjects": {k: sorted(v) for k, v in teacher_to_subjects.items()},
         },

@@ -54,8 +54,15 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         assert r_index.status_code == 200
         assert "勤益選課數據觀測站" in r_index.text
         assert "site-footer" in r_index.text
-        for cid in ("ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter"):
+        for cid in (
+            '<select id="ovClassFilter"',
+            '<select id="courseClassFilter"',
+            '<select id="dropDivisionFilter"',
+            '<select id="dropClassFilter"',
+            '<select id="hmClassFilter"',
+        ):
             assert cid in r_index.text
+        assert "<datalist" not in r_index.text
         for removed in ("tab-jobs", "btnHeaderScrape", "manualScrapeForm", "schedulerConfigForm"):
             assert removed not in r_index.text
 
