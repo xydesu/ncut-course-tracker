@@ -52,7 +52,7 @@
 專案內建兩份 GitHub Actions 工作流程：
 
 - [ci.yml](.github/workflows/ci.yml)：於 `main` 分支 push 或 pull request 時執行語法編譯檢查與 `pytest`。
-- [scrape-and-deploy.yml](.github/workflows/scrape-and-deploy.yml)：每 6 小時定時抓取 NCUT 課程資料，將更新後的 SQLite 資料庫保存於獨立 `data` 分支，並透過 `build-site` 指令輸出純靜態資源包部署至 GitHub Pages（亦支援 `workflow_dispatch` 手動指定學期與範圍）。
+- [scrape-and-deploy.yml](.github/workflows/scrape-and-deploy.yml)：每日凌晨 03:00（UTC+8，即 UTC `0 19 * * *`）定時抓取 NCUT 課程資料，將更新後的 SQLite 資料庫以單一最新快照保存於獨立 `data` 分支（避免二進位歷史膨脹），並透過 `build-site` 指令輸出純靜態資源包部署至 GitHub Pages（亦支援 `workflow_dispatch` 手動指定學期與範圍）。
 
 本機手動建置靜態站點：
 

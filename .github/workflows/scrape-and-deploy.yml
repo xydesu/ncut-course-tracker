@@ -2,7 +2,7 @@ name: Scrape NCUT Data & Deploy GitHub Pages
 
 on:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "0 19 * * *"
   push:
     branches: ["main"]
   workflow_dispatch:
@@ -109,17 +109,19 @@ jobs:
       - name: Persist updated database to data branch
         if: github.event_name != 'push' && (github.event_name != 'workflow_dispatch' || inputs.run_scrape)
         run: |
+          if [ -f data_repo/ncut_courses.db ] && cmp -s "${{ github.workspace }}/work.db" data_repo/ncut_courses.db; then
+            echo "Database unchanged; skipping commit."
+            exit 0
+          fi
           cp "${{ github.workspace }}/work.db" data_repo/ncut_courses.db
           cd data_repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan data_fresh
           git add ncut_courses.db
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: update NCUT course snapshots"
-            git push origin data
-          else
-            echo "Database unchanged; skipping commit."
-          fi
+          git commit -m "chore: update NCUT course snapshots"
+          git branch -M data_fresh data
+          git push --force origin data
 
       - name: Build static site for GitHub Pages
         env:
