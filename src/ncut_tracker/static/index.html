@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>勤益選課數據觀測站 | NCUT Course Insights</title>
+  <link rel="stylesheet" href="./static/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js" defer></script>
+  <script src="./static/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M3 3v18h18" />
+            <path d="M7 15l4-4 4 3 5-6" />
+          </svg>
+          <div>
+            <h1 class="brand-title">勤益選課數據觀測站</h1>
+            <p class="brand-sub">國立勤益科技大學開課名額、選取率、退選趨勢與歷年對比公開查詢平台</p>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <div id="headerLastUpdated" class="header-meta-pill">資料載入中</div>
+          <label class="control-group">
+            <span class="control-label">查詢學期</span>
+            <select id="globalSemesterSelect" class="select-input"></select>
+          </label>
+          <button id="btnQuickExportCsv" type="button" class="btn btn-secondary">下載 CSV</button>
+          <button id="btnQuickExportJson" type="button" class="btn btn-secondary">下載 JSON</button>
+        </div>
+      </div>
+
+      <nav class="tab-nav" aria-label="主要功能分頁">
+        <button class="tab-btn active" data-tab="overview" type="button">總覽儀表板</button>
+        <button class="tab-btn" data-tab="courses" type="button">課程查詢</button>
+        <button class="tab-btn" data-tab="rankings" type="button">退選分析與排行</button>
+        <button class="tab-btn" data-tab="heatmap" type="button">上課時段熱力圖</button>
+        <button class="tab-btn" data-tab="historical" type="button">單學期 vs 多學期對比</button>
+      </nav>
+    </header>
+
+    <main class="main-container">
+      <section id="emptyOnboarding" class="onboarding-card hidden">
+        <div class="onboarding-content">
+          <h2>目前尚未收錄課程統計資料</h2>
+          <p>
+            本平台定期彙整國立勤益科技大學公開開課名額與選課人數資訊。目前資料庫尚無已收錄學期，請稍後再重新整理查詢。
+          </p>
+        </div>
+      </section>
+
+      <!-- 分頁 1：總覽儀表板 -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="filter-bar">
+          <label class="control-group">
+            <span class="control-label">學制篩選</span>
+            <select id="ovDivisionFilter" class="select-input">
+              <option value="">全部學制</option>
+            </select>
+          </label>
+          <label class="control-group">
+            <span class="control-label">修別篩選</span>
+            <select id="ovCourseTypeFilter" class="select-input">
+              <option value="">全部修別</option>
+            </select>
+          </label>
+          <span id="ovLastUpdated" class="meta-note"></span>
+        </div>
+
+        <div id="kpiGrid" class="kpi-grid"></div>
+
+        <div class="charts-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h3>選取率（滿班率）區間分佈</h3>
+              <span class="panel-sub">各區間課程數統計</span>
+            </div>
+            <div class="chart-box">
+              <canvas id="chartFillHistogram"></canvas>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>歷次觀測總選課人次與平均選取率趨勢</h3>
+              <span class="panel-sub">隨各週期收錄紀錄觀察加退選總量消長</span>
+            </div>
+            <div class="chart-box">
+              <canvas id="chartRunTimeline"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="charts-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h3>各修別選課與退選統計</h3>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>修別</th>
+                    <th class="num">開課數</th>
+                    <th class="num">總已選人次</th>
+                    <th class="num">總上限名額</th>
+                    <th class="num">平均選取率</th>
+                    <th class="num">滿班/超收數</th>
+                    <th class="num">平均退選率</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyCourseTypeSummary"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>各學制開課與選取率對比</h3>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>學制</th>
+                    <th class="num">開課數</th>
+                    <th class="num">總已選人次</th>
+                    <th class="num">平均選取率</th>
+                    <th class="num">滿班數</th>
+                    <th class="num">平均退選率</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyDivisionSummary"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 分頁 2：課程明細 -->
+      <section id="tab-courses" class="tab-panel">
+        <div class="filter-bar">
+          <input id="courseSearchInput" type="search" class="text-input search-wide" placeholder="搜尋代碼、課名、教師、班級或備註..." />
+          <select id="courseDivisionFilter" class="select-input">
+            <option value="">全部學制</option>
+          </select>
+          <select id="courseTypeFilter" class="select-input">
+            <option value="">全部修別</option>
+          </select>
+          <select id="courseStatusFilter" class="select-input">
+            <option value="">全部狀態</option>
+            <option value="over_enrolled">超收 (&gt;100%)</option>
+            <option value="full">已額滿 (100%)</option>
+            <option value="high_demand">熱門搶手 (85%-99%)</option>
+            <option value="normal">正常選課</option>
+            <option value="under_minimum">低於下限（停開風險）</option>
+            <option value="zero">零人選修</option>
+            <option value="unlimited">無上限</option>
+          </select>
+          <select id="courseSortSelect" class="select-input">
+            <option value="fill_rate:desc">選取率（高到低）</option>
+            <option value="fill_rate:asc">選取率（低到高）</option>
+            <option value="drop_rate:desc">自高點退選率（高到低）</option>
+            <option value="cumulative_drop_rate:desc">累計退選率（高到低）</option>
+            <option value="churn_rate:desc">換手流動率（高到低）</option>
+            <option value="registered:desc">已選人數（多到少）</option>
+            <option value="last_delta:desc">最近加選增加最多</option>
+            <option value="last_delta:asc">最近退選減少最多</option>
+            <option value="code:asc">課程代碼（升冪）</option>
+          </select>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h3>課程選退選查詢明細（點擊任一列查看歷次人數變化）</h3>
+            <span id="courseTotalBadge" class="panel-sub">共 0 門課</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table clickable-rows">
+              <thead>
+                <tr>
+                  <th>代碼</th>
+                  <th>課程名稱 / 學制</th>
+                  <th>修別</th>
+                  <th>教師</th>
+                  <th>班級</th>
+                  <th class="num">已選 / 上限</th>
+                  <th class="num">選取率</th>
+                  <th class="num">自高點退選率</th>
+                  <th class="num">換手率</th>
+                  <th class="num">最近異動</th>
+                  <th>狀態</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyCourses"></tbody>
+            </table>
+          </div>
+          <div class="pagination-bar">
+            <button id="btnCoursePrev" type="button" class="btn btn-secondary btn-sm">上一頁</button>
+            <span id="coursePageInfo" class="mono-num">第 1 / 1 頁</span>
+            <button id="btnCourseNext" type="button" class="btn btn-secondary btn-sm">下一頁</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 分頁 3：退選分析與排行 -->
+      <section id="tab-rankings" class="tab-panel">
+        <div class="panel mb-16">
+          <div class="panel-header">
+            <h3>單學期退選分析（依科目與老師選擇）</h3>
+            <span class="panel-sub">僅比較目前所選單一學期內的快照變化，可聯動篩選科目與授課老師</span>
+          </div>
+          <div class="filter-bar">
+            <label class="control-group">
+              <span class="control-label">選擇科目</span>
+              <select id="dropSubjectSelect" class="select-input select-wide">
+                <option value="">全部科目</option>
+              </select>
+            </label>
+            <label class="control-group">
+              <span class="control-label">選擇老師</span>
+              <select id="dropTeacherSelect" class="select-input">
+                <option value="">全部老師</option>
+              </select>
+            </label>
+            <button id="btnDropReset" type="button" class="btn btn-secondary">重設條件</button>
+            <button id="btnDropToCompare" type="button" class="btn btn-ghost">帶入多學期對比</button>
+          </div>
+
+          <div id="dropSummaryRow" class="modal-metrics-row"></div>
+
+          <div class="charts-grid mt-16">
+            <div class="subpanel">
+              <div class="panel-header">
+                <h3>所選科目 / 老師之單學期人數變化趨勢</h3>
+                <span id="dropTrendHint" class="panel-sub"></span>
+              </div>
+              <div class="chart-box chart-box-sm">
+                <canvas id="chartDropTrend"></canvas>
+              </div>
+            </div>
+            <div class="subpanel">
+              <div class="panel-header">
+                <h3>科目 &times; 老師退選彙總</h3>
+                <span class="panel-sub">點擊任一列快速鎖定該科目與老師</span>
+              </div>
+              <div class="table-wrap table-scroll-sm">
+                <table class="data-table clickable-rows">
+                  <thead>
+                    <tr>
+                      <th>科目</th>
+                      <th>老師</th>
+                      <th class="num">班數</th>
+                      <th class="num">高點 &rarr; 最新</th>
+                      <th class="num">自高點退選率</th>
+                      <th class="num">累計退選率</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbodyDropGroups"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-wrap mt-16">
+            <table class="data-table clickable-rows">
+              <thead>
+                <tr>
+                  <th>代碼</th>
+                  <th>科目 / 班級</th>
+                  <th>老師</th>
+                  <th class="num">已選 / 上限</th>
+                  <th class="num">高點 &rarr; 最新</th>
+                  <th class="num">自高點退選率</th>
+                  <th class="num">累計退選率</th>
+                  <th class="num">換手率</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyDropCourses"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="rankings-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h3>最搶手與超收課程排行</h3>
+              <span class="panel-sub">依超收人數與選取率排序</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table clickable-rows">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>課程</th>
+                    <th>教師</th>
+                    <th class="num">已選 / 上限</th>
+                    <th class="num">超收</th>
+                    <th class="num">選取率</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyRankOver"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>最高退選率排行（高點 &ge; 5 人）</h3>
+              <span class="panel-sub">需累積 2 次以上週期觀測紀錄</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table clickable-rows">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>課程</th>
+                    <th>教師</th>
+                    <th class="num">高點 &rarr; 最新</th>
+                    <th class="num">退選數</th>
+                    <th class="num">退選率</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyRankDrop"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>換手流動最劇烈課程</h3>
+              <span class="panel-sub">(累計加選 + 累計退選) / 人數基準</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table clickable-rows">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>課程</th>
+                    <th class="num">累計+ / -</th>
+                    <th class="num">最新人數</th>
+                    <th class="num">換手率</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyRankChurn"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>低於下限（停開風險預警）</h3>
+              <span class="panel-sub">依缺額數由高至低</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table clickable-rows">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>課程</th>
+                    <th>學制</th>
+                    <th class="num">已選 / 下限</th>
+                    <th class="num">尚缺</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyRankRisk"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel panel-span-2">
+            <div class="panel-header">
+              <h3>教師開課人氣與平均選退選表現</h3>
+              <span class="panel-sub">依總授課修課人次排序</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>教師姓名</th>
+                    <th class="num">開課門數</th>
+                    <th class="num">總修課人次</th>
+                    <th class="num">平均選取率</th>
+                    <th class="num">平均退選率</th>
+                    <th class="num">超收門數</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyRankTeachers"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 分頁 4：上課時段熱力圖 -->
+      <section id="tab-heatmap" class="tab-panel">
+        <div class="filter-bar">
+          <label class="control-group">
+            <span class="control-label">熱力顯示指標</span>
+            <select id="heatmapMetricSelect" class="select-input">
+              <option value="total_registered">總修課人次</option>
+              <option value="course_count">開課數量</option>
+              <option value="avg_fill_rate">平均選取率</option>
+            </select>
+          </label>
+          <label class="control-group">
+            <span class="control-label">學制篩選</span>
+            <select id="hmDivisionFilter" class="select-input">
+              <option value="">全部學制</option>
+            </select>
+          </label>
+          <span class="meta-note">點擊任一時段格可檢視該時段熱門課程名單</span>
+        </div>
+
+        <div class="heatmap-layout">
+          <div class="panel">
+            <div class="panel-header">
+              <h3>週一至週日 &times; 第 1 至 14 節 時段分佈矩陣</h3>
+            </div>
+            <div id="heatmapGridContainer" class="heatmap-scroll"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3 id="heatmapDetailTitle">時段代表課程</h3>
+            </div>
+            <div id="heatmapDetailBody" class="heatmap-detail-body">
+              <p class="meta-note">請點擊左側熱力圖任一儲存格以檢視開課詳情。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 分頁 5：單學期 vs 多學期對比 -->
+      <section id="tab-historical" class="tab-panel">
+        <div class="panel mb-16">
+          <div class="panel-header">
+            <h3>單學期 vs 多學期並排對比</h3>
+            <span class="panel-sub">各學期退選率僅於該學期內獨立計算；多學期平均為所選歷史學期各指標均值</span>
+          </div>
+
+          <div id="compareSingleSemNotice" class="notice-bar hidden">
+            目前僅收錄單一學期資料，待收錄更多歷史學期後將自動呈現多學期平均與差異對比。
+          </div>
+
+          <div class="filter-bar">
+            <label class="control-group">
+              <span class="control-label">基準單學期</span>
+              <select id="compareBaseSelect" class="select-input"></select>
+            </label>
+            <label class="control-group">
+              <span class="control-label">篩選科目（跨學期）</span>
+              <select id="compareSubjectSelect" class="select-input select-wide">
+                <option value="">全部科目</option>
+              </select>
+            </label>
+            <label class="control-group">
+              <span class="control-label">篩選老師（跨學期）</span>
+              <select id="compareTeacherSelect" class="select-input">
+                <option value="">全部老師</option>
+              </select>
+            </label>
+            <button id="btnCompareReset" type="button" class="btn btn-secondary">重設條件</button>
+          </div>
+
+          <div class="control-group mb-16">
+            <span class="control-label">勾選要對比的多個歷史學期</span>
+            <div id="compareSemestersList" class="semester-chip-list"></div>
+          </div>
+
+          <div id="compareKpiGrid" class="kpi-grid"></div>
+
+          <div class="charts-grid mt-16">
+            <div class="subpanel">
+              <div class="panel-header">
+                <h3>各學期總修課人次與平均選取率</h3>
+                <span class="panel-sub">深色長條為基準單學期</span>
+              </div>
+              <div class="chart-box chart-box-sm">
+                <canvas id="chartCompareFill"></canvas>
+              </div>
+            </div>
+            <div class="subpanel">
+              <div class="panel-header">
+                <h3>各學期退選率與換手率對比</h3>
+                <span class="panel-sub">僅於各學期累積 2+ 快照時計算</span>
+              </div>
+              <div class="chart-box chart-box-sm">
+                <canvas id="chartCompareDrop"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-wrap mt-16">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>比較項目 / 學期</th>
+                  <th class="num">開課數</th>
+                  <th class="num">總修課人次</th>
+                  <th class="num">總名額上限</th>
+                  <th class="num">平均選取率</th>
+                  <th class="num">自高點退選率</th>
+                  <th class="num">累計退選率</th>
+                  <th class="num">換手流動率</th>
+                  <th class="num">超收門數</th>
+                  <th class="num">停開風險</th>
+                  <th class="num">觀測次數</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyCompareMatrix"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel mt-16">
+          <div class="panel-header">
+            <h3>對比學期內符合條件之開課明細</h3>
+            <span id="compareCoursesCount" class="panel-sub"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>學期</th>
+                  <th>代碼</th>
+                  <th>課程名稱</th>
+                  <th>教師</th>
+                  <th>班級</th>
+                  <th class="num">已選 / 上限</th>
+                  <th class="num">選取率</th>
+                  <th class="num">自高點退選率</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyCompareCourses"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel mt-16">
+          <div class="panel-header">
+            <h3>關鍵字與教師快速歷年搜尋</h3>
+          </div>
+          <div class="filter-bar">
+            <input id="histKeywordInput" type="text" class="text-input" placeholder="課名或代碼關鍵字（如：微積分）" />
+            <input id="histTeacherInput" type="text" class="text-input" placeholder="教師姓名（如：王小明）" />
+            <button id="btnHistSearch" type="button" class="btn btn-primary">查詢歷年紀錄</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>學期</th>
+                  <th>代碼</th>
+                  <th>課程名稱</th>
+                  <th>教師</th>
+                  <th>班級</th>
+                  <th class="num">已選 / 上限</th>
+                  <th class="num">選取率</th>
+                  <th class="num">退選率</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyHistoricalMatches"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <div class="footer-col">
+          <strong>勤益選課數據觀測站</strong>
+          <span>資料來源：<a href="https://nmsd.ncut.edu.tw/wbcmss/Query/HistoryCourseView" target="_blank" rel="noopener noreferrer">國立勤益科技大學 歷年開課查詢系統</a>（非官方公開統計整理，實際開課與選課資格請以學校教務系統公告為準）</span>
+        </div>
+        <div class="footer-col footer-right">
+          <span>口徑說明：選取率 = 已選人數 / 人數上限；各學期退選率僅於該單一學期內獨立計算，跨學期對比以各自均值比較。</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 課程時間序列詳情 Modal -->
+  <div id="courseModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalCourseTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="modalCourseTitle">課程詳情</h2>
+          <p id="modalCourseSub" class="panel-sub"></p>
+        </div>
+        <div class="modal-header-actions">
+          <a id="modalOutlineLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm hidden">校方課程大綱</a>
+          <button id="btnCloseModal" type="button" class="btn btn-ghost btn-sm" aria-label="關閉視窗">關閉</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="modalMetricsRow" class="modal-metrics-row"></div>
+        <div class="chart-box chart-box-sm">
+          <canvas id="chartCourseHistory"></canvas>
+        </div>
+        <div class="table-wrap mt-16">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>觀測時間</th>
+                <th class="num">已選人數</th>
+                <th class="num">男生</th>
+                <th class="num">女生</th>
+                <th class="num">上限</th>
+                <th class="num">選取率</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyModalHistory"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+</body>
+</html>
