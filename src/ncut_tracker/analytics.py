@@ -18,6 +18,211 @@ from .db import (
 WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"]
 MAX_PERIOD = 14
 
+GRADE_ORDER = ["一年級", "二年級", "三年級", "四年級", "五年級", "不分年級"]
+SECTION_ORDER = ["甲班", "乙班", "丙班", "丁班", "戊班", "選修", "合班", "不分班"]
+DIVISION_ORDER = [
+    "四技日間部",
+    "四技進修部",
+    "產業四技",
+    "二技日間部",
+    "二技進修部",
+    "二專日間部",
+    "二專進修部",
+    "碩士班",
+    "碩專進修部",
+    "博士班",
+    "第三人生大學",
+    "跨校選課",
+]
+
+_CN_TO_GRADE = {
+    "一": "一年級",
+    "二": "二年級",
+    "三": "三年級",
+    "四": "四年級",
+    "五": "五年級",
+    "1": "一年級",
+    "2": "二年級",
+    "3": "三年級",
+    "4": "四年級",
+    "5": "五年級",
+}
+_SEC_CHARS = {
+    "甲": "甲班",
+    "乙": "乙班",
+    "丙": "丙班",
+    "丁": "丁班",
+    "戊": "戊班",
+}
+
+_DEPT_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"^合班\("), "跨班合班課程"),
+    (re.compile(r"^(?:EA|EB|EC|ED|MA|MB|MC|MD)\d+$", re.I), "大一共同分級課程"),
+    (re.compile(r"通識|^跨領域|明秀書院"), "通識教育中心"),
+    (re.compile(r"體育|大三、大四選|大三大四選|特殊班大"), "體育室"),
+    (re.compile(r"國防|軍訓"), "軍訓室（國防教育）"),
+    (re.compile(r"語言全校共選|華語全校共選"), "語言中心（全校共選）"),
+    (re.compile(r"專修部-|海清-"), "華語專修班"),
+    (re.compile(r"智資碩"), "智慧製造與資訊應用碩士學位學程"),
+    (re.compile(r"精密(?:產)?博"), "精密製造科技研究所"),
+    (re.compile(r"電資博"), "前瞻電資科技研究所"),
+    (re.compile(r"健管|樂活健|職四健"), "健康產業科技研發與管理系"),
+    (re.compile(r"行流|四技流|四流|院二流|專二流|專流|行銷|配銷|專業選修\d|碩職專選\d|共同選修4"), "行銷與流通管理系"),
+    (re.compile(r"資工|四訊|產攜訊|職四訊|產學四訊|產攜僑生四訊"), "資訊工程系"),
+    (re.compile(r"資管|四資|產攜資|職四資|院二資|產攜僑生四資"), "資訊管理系"),
+    (re.compile(r"電子|四子|產攜子|職四子|院二子|僑生四子|產攜僑生四子|夜四子"), "電子工程系"),
+    (re.compile(r"電機|四電|產攜電|職四電|院二電|專二電|產學四電|夜四電"), "電機工程系"),
+    (re.compile(r"機械|四機|產攜機|職四機|院二機|專二機|產學四機|^機-|夜四機"), "機械工程系"),
+    (re.compile(r"化材|四化|產攜化|職四化|產學四化|夜四化"), "化工與材料工程系"),
+    (re.compile(r"冷凍|冷碩|四冷|產攜冷|職四冷|院二冷|產學二冷|夜四冷"), "冷凍空調與能源系"),
+    (re.compile(r"工管|四工|產攜工|職四工|院二工|專二工|夜四工"), "工業工程與管理系"),
+    (re.compile(r"企管|四企|產攜企|職四企|夜四企"), "企業管理系"),
+    (re.compile(r"景觀|四景|專二景|夜四景"), "景觀系"),
+    (re.compile(r"應英|四英|職四英|二專英|夜四英"), "應用英語系"),
+    (re.compile(r"文創|四文|夜四文"), "文化創意事業系"),
+    (re.compile(r"四慧|產攜慧|職四慧|海青四慧"), "人工智慧應用工程系"),
+    (re.compile(r"四智|產攜智|職四智|海青四智"), "智慧自動化工程系"),
+]
+
+# 先移除前導學制與科別簡稱，避免「四技」「職四」「產攜四」「院二」「專二」中的數字誤判為年級
+_PREFIX_STRIP_RE = re.compile(
+    r"^(?:\(新五專\)二專|產攜僑生四|僑生四|產學四|產學二|海青四|產攜四|產攜|職四技|職四|院二|專二|四技|夜四|日間部|專修部-|海清-|四|專)?"
+    r"(?:行流|健管|資工|資管研|資管|電子|電機|機械|化材|冷凍|冷|工管|企管|景觀|文創|智資|精密產|精密|電資|樂活健|"
+    r"訊|資|子|電訓|電|機訓|機|化|冷訓|工|企|流|景|健|英|文|慧|智)?"
+    r"(?:夜職碩|日碩|碩專|碩職|碩|產博|博)?"
+)
+
+
+def _clean_dpt_name(dpt_name: str) -> str:
+    """移除系所名稱中的前導代碼與英文翻譯後綴。"""
+    cleaned = re.sub(r"^\([A-Za-z0-9]+\)", "", (dpt_name or "").strip()).strip()
+    cleaned = re.split(
+        r"\s+(?:Department|Institute|Ph\.D|Master|International|Chemical|Refrigeration|Electric|Landscape)\b",
+        cleaned,
+        maxsplit=1,
+    )[0].strip()
+    return cleaned
+
+
+def parse_class_hierarchy(
+    division_name: str,
+    class_name: str,
+    dpt_name: str = "",
+) -> tuple[str, list[str], list[str]]:
+    """將原始開課班級與系所字串解析為正規化 (科別, 年級清單, 班級清單)。"""
+    cls = (class_name or "").strip()
+    _ = (division_name or "").strip()
+    if not cls:
+        dept = _clean_dpt_name(dpt_name) or "全校共同 / 跨系選修"
+        return dept, ["不分年級"], ["不分班"]
+
+    dept = ""
+    for pat, name in _DEPT_RULES:
+        if pat.search(cls):
+            dept = name
+            break
+    if not dept:
+        dept = _clean_dpt_name(dpt_name) or "全校共同 / 跨系選修"
+
+    if re.match(r"^(?:EA|EB|EC|ED|MA|MB|MC|MD)\d+$", cls, re.I):
+        return dept, ["一年級"], ["不分班"]
+    if cls.startswith("合班("):
+        inner = cls[3:].rstrip(")")
+        gs: list[str] = []
+        for m in re.finditer(r"[一二三四五](?=[甲乙丙丁戊])", inner):
+            g = _CN_TO_GRADE[m.group(0)]
+            if g not in gs:
+                gs.append(g)
+        gs = sorted(gs, key=GRADE_ORDER.index) if gs else ["不分年級"]
+        return dept, gs, ["合班"]
+    m_prod = re.match(r"^\d{3}[春秋]資工(\d)", cls)
+    if m_prod:
+        return dept, [_CN_TO_GRADE.get(m_prod.group(1), "不分年級")], ["不分班"]
+    if re.search(r"國防|軍訓|語言全校共選|華語全校共選", cls):
+        return dept, ["不分年級"], ["選修"]
+    if cls.startswith("專修部-") or cls.startswith("海清-"):
+        secs = [sec_name for ch, sec_name in _SEC_CHARS.items() if f"_{ch}" in cls]
+        return dept, ["不分年級"], secs or ["不分班"]
+    if "特殊班大一" in cls:
+        return dept, ["一年級"], ["不分班"]
+    if "特殊班大二" in cls:
+        return dept, ["二年級"], ["不分班"]
+    if "大三、大四選" in cls or "大三大四選" in cls:
+        return dept, ["三年級", "四年級"], ["選修"]
+    if cls == "海青四甲、產攜四甲":
+        return dept, ["四年級"], ["甲班"]
+
+    # 去除括號補充說明（如 (A班-單號)、(電商)、(共)）再依連接符號切分
+    cleaned = re.sub(r"\([^)]*\)", " ", cls)
+    cleaned = re.sub(r"（[^）]*）", " ", cleaned)
+    parts = re.split(r"[+、,]+", cleaned)
+    grades_set: set[str] = set()
+    sections_set: set[str] = set()
+
+    for part in parts:
+        p = part.strip()
+        if not p:
+            continue
+        tail = _PREFIX_STRIP_RE.sub("", p, count=1).strip()
+        m_num_g = re.search(r"([1-5]+)年級", tail)
+        if m_num_g:
+            for ch in m_num_g.group(1):
+                if ch in _CN_TO_GRADE:
+                    grades_set.add(_CN_TO_GRADE[ch])
+        else:
+            for ch in re.findall(r"[一二三四五]", tail):
+                grades_set.add(_CN_TO_GRADE[ch])
+            m_phd = re.search(r"博\s*([1-5])", p)
+            if m_phd:
+                grades_set.add(_CN_TO_GRADE[m_phd.group(1)])
+
+        for ch, sec_name in _SEC_CHARS.items():
+            if ch in tail:
+                sections_set.add(sec_name)
+        if "選" in tail or "選修" in cls or "跨域" in tail:
+            sections_set.add("選修")
+
+    grades = sorted(grades_set, key=GRADE_ORDER.index) if grades_set else ["不分年級"]
+    sections = sorted(sections_set, key=SECTION_ORDER.index) if sections_set else ["不分班"]
+    return dept, grades, sections
+
+
+def build_class_hierarchy_options(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """依課程清單建立 學制 -> 科別 -> 年級 -> 班級 四層結構選項。"""
+    div_rank = {d: i for i, d in enumerate(DIVISION_ORDER)}
+    grade_rank = {g: i for i, g in enumerate(GRADE_ORDER)}
+    sec_rank = {s: i for i, s in enumerate(SECTION_ORDER)}
+
+    raw_tree: dict[str, dict[str, dict[str, set[str]]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(set))
+    )
+    divs_set: set[str] = set()
+    for item in items:
+        dv = (item.get("division_name") or "").strip()
+        dept = (item.get("department") or "").strip()
+        grades = item.get("grades") or ["不分年級"]
+        sections = item.get("sections") or ["不分班"]
+        if not dv or not dept:
+            continue
+        divs_set.add(dv)
+        for g in grades:
+            for s in sections:
+                raw_tree[dv][dept][g].add(s)
+
+    divisions = sorted(divs_set, key=lambda d: (div_rank.get(d, 999), d))
+    hierarchy: dict[str, dict[str, dict[str, list[str]]]] = {}
+    for dv in divisions:
+        dept_map = raw_tree[dv]
+        hierarchy[dv] = {}
+        for dept in sorted(dept_map.keys()):
+            g_map = dept_map[dept]
+            hierarchy[dv][dept] = {
+                g: sorted(g_map[g], key=lambda s: (sec_rank.get(s, 999), s))
+                for g in sorted(g_map.keys(), key=lambda g: (grade_rank.get(g, 999), g))
+            }
+
+    return {"divisions": divisions, "hierarchy": hierarchy}
+
 _SCHEDULE_TOKEN_RE = re.compile(
     r"([一二三四五六日])\s+([0-9A-Za-z]{1,2})(?:\s*[-~～]\s*([0-9A-Za-z]{1,2}))?"
 )
@@ -168,6 +373,12 @@ def compute_course_metrics(
         if denom > 0:
             churn_rate = round((cumulative_adds + cumulative_drops) / denom, 4)
 
+    department, grades, sections = parse_class_hierarchy(
+        course.get("division_name", ""),
+        course.get("class_name", ""),
+        course.get("dpt_name", ""),
+    )
+
     return {
         "schyy": course["schyy"],
         "smt": course["smt"],
@@ -187,6 +398,9 @@ def compute_course_metrics(
         "teacher": course.get("teacher", ""),
         "course_type": course.get("course_type", ""),
         "class_name": course.get("class_name", ""),
+        "department": department,
+        "grades": grades,
+        "sections": sections,
         "schedule_raw": course.get("schedule_raw", ""),
         "note": course.get("note", ""),
         "divis_code": course.get("divis_code", ""),
@@ -220,6 +434,9 @@ def _filter_course_metrics(
     *,
     q: str = "",
     division: str = "",
+    department: str = "",
+    grade: str = "",
+    section: str = "",
     course_type: str = "",
     status: str = "",
     dptcd: str = "",
@@ -227,12 +444,21 @@ def _filter_course_metrics(
 ) -> list[dict[str, Any]]:
     q_norm = q.strip().lower()
     cls_q = class_name.strip()
+    dept_q = department.strip()
+    grade_q = grade.strip()
+    section_q = section.strip()
     exact_cls = bool(cls_q) and any(
         (x.get("class_name") or "").strip() == cls_q for x in items
     )
     out: list[dict[str, Any]] = []
     for item in items:
         if division and item.get("division_name") != division:
+            continue
+        if dept_q and item.get("department") != dept_q:
+            continue
+        if grade_q and grade_q not in (item.get("grades") or []):
+            continue
+        if section_q and section_q not in (item.get("sections") or []):
             continue
         if course_type and item.get("course_type") != course_type:
             continue
@@ -255,6 +481,7 @@ def _filter_course_metrics(
                     item.get("title_en", ""),
                     item.get("teacher", ""),
                     item.get("class_name", ""),
+                    item.get("department", ""),
                     item.get("note", ""),
                 ]
             ).lower()
@@ -291,6 +518,9 @@ def compute_overview(
     schyy: str,
     smt: str,
     division: str = "",
+    department: str = "",
+    grade: str = "",
+    section: str = "",
     course_type: str = "",
     class_name: str = "",
 ) -> dict[str, Any]:
@@ -299,7 +529,13 @@ def compute_overview(
         db_path, schyy=schyy, smt=smt
     )
     metrics = _filter_course_metrics(
-        all_metrics, division=division, course_type=course_type, class_name=class_name
+        all_metrics,
+        division=division,
+        department=department,
+        grade=grade,
+        section=section,
+        course_type=course_type,
+        class_name=class_name,
     )
 
     total_courses = len(metrics)
@@ -430,9 +666,7 @@ def compute_overview(
             }
         )
 
-    all_divisions = sorted(
-        {m["division_name"] for m in all_metrics if m.get("division_name")}
-    )
+    hierarchy_opts = build_class_hierarchy_options(all_metrics)
     all_course_types = sorted(
         {m["course_type"] for m in all_metrics if m.get("course_type")}
     )
@@ -474,7 +708,8 @@ def compute_overview(
         "by_division": _group_summary("division_name", "其他/未分類"),
         "run_timeline": run_timeline,
         "filter_options": {
-            "divisions": all_divisions,
+            "divisions": hierarchy_opts["divisions"],
+            "hierarchy": hierarchy_opts["hierarchy"],
             "course_types": all_course_types,
             "class_names": all_class_names,
             "division_classes": {k: sorted(v) for k, v in division_classes_set.items()},
@@ -489,6 +724,9 @@ def query_courses(
     smt: str,
     q: str = "",
     division: str = "",
+    department: str = "",
+    grade: str = "",
+    section: str = "",
     course_type: str = "",
     status: str = "",
     dptcd: str = "",
@@ -504,6 +742,9 @@ def query_courses(
         all_metrics,
         q=q,
         division=division,
+        department=department,
+        grade=grade,
+        section=section,
         course_type=course_type,
         status=status,
         dptcd=dptcd,
@@ -757,15 +998,16 @@ def compute_drop_analysis(
     subject: str = "",
     teacher: str = "",
     division: str = "",
+    department: str = "",
+    grade: str = "",
+    section: str = "",
     class_name: str = "",
 ) -> dict[str, Any]:
-    """針對單一學期內課程，依學制、班級、科目與老師篩選並計算退選率與趨勢。"""
+    """針對單一學期內課程，依學制、科別、年級、班級、科目與老師篩選並計算退選率與趨勢。"""
     metrics, runs, snaps_by_code = build_semester_metrics(
         db_path, schyy=schyy, smt=smt
     )
-    all_divisions = sorted(
-        {m["division_name"] for m in metrics if m.get("division_name")}
-    )
+    hierarchy_opts = build_class_hierarchy_options(metrics)
     all_class_names = sorted(
         {m["class_name"].strip() for m in metrics if (m.get("class_name") or "").strip()}
     )
@@ -777,7 +1019,12 @@ def compute_drop_analysis(
             division_classes_set[dv].add(cn)
 
     base_metrics = _filter_course_metrics(
-        metrics, division=division, class_name=class_name
+        metrics,
+        division=division,
+        department=department,
+        grade=grade,
+        section=section,
+        class_name=class_name,
     )
 
     all_subjects_set: set[str] = set()
@@ -891,11 +1138,15 @@ def compute_drop_analysis(
         "selected_subject": subj_q,
         "selected_teacher": tch_q,
         "selected_division": division.strip(),
+        "selected_department": department.strip(),
+        "selected_grade": grade.strip(),
+        "selected_section": section.strip(),
         "selected_class_name": class_name.strip(),
         "options": {
             "subjects": sorted(all_subjects_set),
             "teachers": sorted(all_teachers_set),
-            "divisions": all_divisions,
+            "divisions": hierarchy_opts["divisions"],
+            "hierarchy": hierarchy_opts["hierarchy"],
             "class_names": all_class_names,
             "division_classes": {k: sorted(v) for k, v in division_classes_set.items()},
             "subject_teachers": {k: sorted(v) for k, v in subj_to_teachers.items()},
@@ -914,13 +1165,22 @@ def compute_heatmap(
     schyy: str,
     smt: str,
     division: str = "",
+    department: str = "",
+    grade: str = "",
+    section: str = "",
     course_type: str = "",
     class_name: str = "",
 ) -> dict[str, Any]:
     """建立 7 (星期一~日) x 14 (第1~14節) 的上課時段熱力矩陣。"""
     metrics, _, _ = build_semester_metrics(db_path, schyy=schyy, smt=smt)
     filtered = _filter_course_metrics(
-        metrics, division=division, course_type=course_type, class_name=class_name
+        metrics,
+        division=division,
+        department=department,
+        grade=grade,
+        section=section,
+        course_type=course_type,
+        class_name=class_name,
     )
 
     grid_items: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
@@ -1260,6 +1520,9 @@ def export_courses_csv(
     smt: str,
     q: str = "",
     division: str = "",
+    department: str = "",
+    grade: str = "",
+    section: str = "",
     course_type: str = "",
     status: str = "",
     class_name: str = "",
@@ -1270,6 +1533,9 @@ def export_courses_csv(
         metrics,
         q=q,
         division=division,
+        department=department,
+        grade=grade,
+        section=section,
         course_type=course_type,
         status=status,
         class_name=class_name,
@@ -1367,6 +1633,9 @@ def export_courses_json(
     smt: str,
     q: str = "",
     division: str = "",
+    department: str = "",
+    grade: str = "",
+    section: str = "",
     course_type: str = "",
     status: str = "",
     class_name: str = "",
@@ -1377,6 +1646,9 @@ def export_courses_json(
         metrics,
         q=q,
         division=division,
+        department=department,
+        grade=grade,
+        section=section,
         course_type=course_type,
         status=status,
         class_name=class_name,

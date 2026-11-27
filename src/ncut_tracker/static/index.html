@@ -56,18 +56,35 @@
       <!-- 分頁 1：總覽儀表板 -->
       <section id="tab-overview" class="tab-panel active">
         <div class="filter-bar">
-          <label class="control-group">
-            <span class="control-label">學制篩選</span>
-            <select id="ovDivisionFilter" class="select-input">
-              <option value="">全部學制</option>
-            </select>
-          </label>
-          <label class="control-group">
-            <span class="control-label">班級選擇</span>
-            <select id="ovClassFilter" class="select-input">
-              <option value="">全部班級</option>
-            </select>
-          </label>
+          <div class="cascade-group" role="group" aria-label="學制科別年級班級聯動選擇">
+            <label class="control-group">
+              <span class="control-label">學制</span>
+              <select id="ovDivisionFilter" class="select-input">
+                <option value="">全部學制</option>
+              </select>
+            </label>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <label class="control-group">
+              <span class="control-label">科別</span>
+              <select id="ovDeptFilter" class="select-input" disabled>
+                <option value="">請先選學制</option>
+              </select>
+            </label>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <label class="control-group">
+              <span class="control-label">年級</span>
+              <select id="ovGradeFilter" class="select-input" disabled>
+                <option value="">請先選科別</option>
+              </select>
+            </label>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <label class="control-group">
+              <span class="control-label">班級</span>
+              <select id="ovSectionFilter" class="select-input" disabled>
+                <option value="">請先選年級</option>
+              </select>
+            </label>
+          </div>
           <label class="control-group">
             <span class="control-label">修別篩選</span>
             <select id="ovCourseTypeFilter" class="select-input">
@@ -150,13 +167,24 @@
       <!-- 分頁 2：課程明細 -->
       <section id="tab-courses" class="tab-panel">
         <div class="filter-bar">
-          <input id="courseSearchInput" type="search" class="text-input search-wide" placeholder="搜尋代碼、課名、教師、班級或備註..." />
-          <select id="courseDivisionFilter" class="select-input">
-            <option value="">全部學制</option>
-          </select>
-          <select id="courseClassFilter" class="select-input">
-            <option value="">全部班級</option>
-          </select>
+          <input id="courseSearchInput" type="search" class="text-input search-wide" placeholder="搜尋代碼、課名、教師、科別或備註..." />
+          <div class="cascade-group" role="group" aria-label="學制科別年級班級聯動選擇">
+            <select id="courseDivisionFilter" class="select-input" aria-label="學制">
+              <option value="">全部學制</option>
+            </select>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <select id="courseDeptFilter" class="select-input" aria-label="科別" disabled>
+              <option value="">請先選學制</option>
+            </select>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <select id="courseGradeFilter" class="select-input" aria-label="年級" disabled>
+              <option value="">請先選科別</option>
+            </select>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <select id="courseSectionFilter" class="select-input" aria-label="班級" disabled>
+              <option value="">請先選年級</option>
+            </select>
+          </div>
           <select id="courseTypeFilter" class="select-input">
             <option value="">全部修別</option>
           </select>
@@ -224,18 +252,35 @@
             <span class="panel-sub">僅比較目前所選單一學期內的快照變化，可聯動篩選科目與授課老師</span>
           </div>
           <div class="filter-bar">
-            <label class="control-group">
-              <span class="control-label">選擇學制</span>
-              <select id="dropDivisionFilter" class="select-input">
-                <option value="">全部學制</option>
-              </select>
-            </label>
-            <label class="control-group">
-              <span class="control-label">選擇班級</span>
-              <select id="dropClassFilter" class="select-input">
-                <option value="">全部班級</option>
-              </select>
-            </label>
+            <div class="cascade-group" role="group" aria-label="學制科別年級班級聯動選擇">
+              <label class="control-group">
+                <span class="control-label">學制</span>
+                <select id="dropDivisionFilter" class="select-input">
+                  <option value="">全部學制</option>
+                </select>
+              </label>
+              <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+              <label class="control-group">
+                <span class="control-label">科別</span>
+                <select id="dropDeptFilter" class="select-input" disabled>
+                  <option value="">請先選學制</option>
+                </select>
+              </label>
+              <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+              <label class="control-group">
+                <span class="control-label">年級</span>
+                <select id="dropGradeFilter" class="select-input" disabled>
+                  <option value="">請先選科別</option>
+                </select>
+              </label>
+              <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+              <label class="control-group">
+                <span class="control-label">班級</span>
+                <select id="dropSectionFilter" class="select-input" disabled>
+                  <option value="">請先選年級</option>
+                </select>
+              </label>
+            </div>
             <label class="control-group">
               <span class="control-label">選擇科目</span>
               <select id="dropSubjectSelect" class="select-input select-wide">
@@ -429,18 +474,35 @@
               <option value="avg_fill_rate">平均選取率</option>
             </select>
           </label>
-          <label class="control-group">
-            <span class="control-label">學制篩選</span>
-            <select id="hmDivisionFilter" class="select-input">
-              <option value="">全部學制</option>
-            </select>
-          </label>
-          <label class="control-group">
-            <span class="control-label">班級選擇</span>
-            <select id="hmClassFilter" class="select-input">
-              <option value="">全部班級</option>
-            </select>
-          </label>
+          <div class="cascade-group" role="group" aria-label="學制科別年級班級聯動選擇">
+            <label class="control-group">
+              <span class="control-label">學制</span>
+              <select id="hmDivisionFilter" class="select-input">
+                <option value="">全部學制</option>
+              </select>
+            </label>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <label class="control-group">
+              <span class="control-label">科別</span>
+              <select id="hmDeptFilter" class="select-input" disabled>
+                <option value="">請先選學制</option>
+              </select>
+            </label>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <label class="control-group">
+              <span class="control-label">年級</span>
+              <select id="hmGradeFilter" class="select-input" disabled>
+                <option value="">請先選科別</option>
+              </select>
+            </label>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <label class="control-group">
+              <span class="control-label">班級</span>
+              <select id="hmSectionFilter" class="select-input" disabled>
+                <option value="">請先選年級</option>
+              </select>
+            </label>
+          </div>
           <span class="meta-note">點擊任一時段格可檢視該時段熱門課程名單</span>
         </div>
 

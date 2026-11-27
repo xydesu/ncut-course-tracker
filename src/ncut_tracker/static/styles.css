@@ -171,6 +171,31 @@ body {
   font-size: 0.9rem;
 }
 
+.select-input:disabled {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border-color: var(--border-color);
+  cursor: not-allowed;
+}
+
+.cascade-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+.cascade-sep {
+  color: var(--text-muted);
+  padding-bottom: 7px;
+  font-weight: 600;
+  user-select: none;
+}
+
 .search-wide {
   min-width: 260px;
   flex: 1;

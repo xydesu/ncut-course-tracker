@@ -55,14 +55,26 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         assert "勤益選課數據觀測站" in r_index.text
         assert "site-footer" in r_index.text
         for cid in (
-            '<select id="ovClassFilter"',
-            '<select id="courseClassFilter"',
+            '<select id="ovDivisionFilter"',
+            '<select id="ovDeptFilter"',
+            '<select id="ovGradeFilter"',
+            '<select id="ovSectionFilter"',
+            '<select id="courseDivisionFilter"',
+            '<select id="courseDeptFilter"',
+            '<select id="courseGradeFilter"',
+            '<select id="courseSectionFilter"',
             '<select id="dropDivisionFilter"',
-            '<select id="dropClassFilter"',
-            '<select id="hmClassFilter"',
+            '<select id="dropDeptFilter"',
+            '<select id="dropGradeFilter"',
+            '<select id="dropSectionFilter"',
+            '<select id="hmDivisionFilter"',
+            '<select id="hmDeptFilter"',
+            '<select id="hmGradeFilter"',
+            '<select id="hmSectionFilter"',
         ):
             assert cid in r_index.text
-        assert "<datalist" not in r_index.text
+        for old_id in ("ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter", "<datalist"):
+            assert old_id not in r_index.text
         for removed in ("tab-jobs", "btnHeaderScrape", "manualScrapeForm", "schedulerConfigForm"):
             assert removed not in r_index.text
 
@@ -74,14 +86,39 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         assert r_sem.status_code == 200
         assert r_sem.json()["semesters"][0]["course_count"] == 1
 
-        r_ov = client.get("/api/analytics/overview?schyy=115&smt=1")
+        r_ov = client.get(
+            "/api/analytics/overview",
+            params={
+                "schyy": "115",
+                "smt": "1",
+                "division": "四技日間部",
+                "department": "電子工程系",
+                "grade": "三年級",
+                "section": "選修",
+            },
+        )
         assert r_ov.status_code == 200
         assert r_ov.json()["kpis"]["total_registered"] == 32
+        assert "電子工程系" in r_ov.json()["filter_options"]["hierarchy"]["四技日間部"]
 
-        r_list = client.get("/api/analytics/courses?schyy=115&smt=1&q=雲端&class_name=四子三四選")
+        r_list = client.get(
+            "/api/analytics/courses",
+            params={
+                "schyy": "115",
+                "smt": "1",
+                "q": "雲端",
+                "division": "四技日間部",
+                "department": "電子工程系",
+                "grade": "四年級",
+                "section": "選修",
+            },
+        )
         assert r_list.status_code == 200
         assert r_list.json()["total"] == 1
-        assert client.get("/api/analytics/courses?schyy=115&smt=1&class_name=不存在班級").json()["total"] == 0
+        assert (
+            client.get("/api/analytics/courses?schyy=115&smt=1&department=資訊工程系").json()["total"]
+            == 0
+        )
 
         r_hist = client.get("/api/analytics/courses/115/1/1309/history")
         assert r_hist.status_code == 200
@@ -93,7 +130,16 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
 
         r_drop = client.get(
             "/api/analytics/drops",
-            params={"schyy": "115", "smt": "1", "subject": "雲端科技應用", "teacher": "朱漢興"},
+            params={
+                "schyy": "115",
+                "smt": "1",
+                "division": "四技日間部",
+                "department": "電子工程系",
+                "grade": "三年級",
+                "section": "選修",
+                "subject": "雲端科技應用",
+                "teacher": "朱漢興",
+            },
         )
         assert r_drop.status_code == 200
         drop_data = r_drop.json()
@@ -110,7 +156,17 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         assert cmp_data["base"]["total_registered"] == 32
         assert cmp_data["multi_avg"] is None
 
-        r_hm = client.get("/api/analytics/heatmap?schyy=115&smt=1")
+        r_hm = client.get(
+            "/api/analytics/heatmap",
+            params={
+                "schyy": "115",
+                "smt": "1",
+                "division": "四技日間部",
+                "department": "電子工程系",
+                "grade": "三年級",
+                "section": "選修",
+            },
+        )
         assert r_hm.status_code == 200
         assert len(r_hm.json()["cells"]) == 98
 

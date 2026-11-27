@@ -8,7 +8,9 @@
     dropSubject: "",
     dropTeacher: "",
     dropDivision: "",
-    dropClassName: "",
+    dropDepartment: "",
+    dropGrade: "",
+    dropSection: "",
     dropOptions: null,
     filterOptions: null,
     compareBase: "",
@@ -114,12 +116,85 @@
       .filter(Boolean);
   }
 
-  function filterCourseListJs(items, { q = "", division = "", courseType = "", status = "", className = "" }) {
+  const DIVISION_ORDER = [
+    "四技日間部",
+    "四技進修部",
+    "產業四技",
+    "二技日間部",
+    "二技進修部",
+    "二專日間部",
+    "二專進修部",
+    "碩士班",
+    "碩專進修部",
+    "博士班",
+    "第三人生大學",
+    "跨校選課",
+  ];
+  const GRADE_ORDER = ["一年級", "二年級", "三年級", "四年級", "五年級", "不分年級"];
+  const SECTION_ORDER = ["甲班", "乙班", "丙班", "丁班", "戊班", "選修", "合班", "不分班"];
+
+  function rankComparator(orderList) {
+    const rank = new Map(orderList.map((v, i) => [v, i]));
+    return (a, b) => {
+      const ra = rank.has(a) ? rank.get(a) : 999;
+      const rb = rank.has(b) ? rank.get(b) : 999;
+      return ra !== rb ? ra - rb : a.localeCompare(b, "zh-Hant");
+    };
+  }
+
+  function buildHierarchyFromCoursesJs(courses) {
+    const rawTree = new Map();
+    const divsSet = new Set();
+    for (const c of courses) {
+      const dv = String(c.division_name || "").trim();
+      const dept = String(c.department || "").trim();
+      if (!dv || !dept) continue;
+      divsSet.add(dv);
+      if (!rawTree.has(dv)) rawTree.set(dv, new Map());
+      const deptMap = rawTree.get(dv);
+      if (!deptMap.has(dept)) deptMap.set(dept, new Map());
+      const gradeMap = deptMap.get(dept);
+      const grades = Array.isArray(c.grades) && c.grades.length ? c.grades : ["不分年級"];
+      const sections = Array.isArray(c.sections) && c.sections.length ? c.sections : ["不分班"];
+      for (const g of grades) {
+        if (!gradeMap.has(g)) gradeMap.set(g, new Set());
+        const secSet = gradeMap.get(g);
+        for (const s of sections) secSet.add(s);
+      }
+    }
+    const divisions = Array.from(divsSet).sort(rankComparator(DIVISION_ORDER));
+    const gradeCmp = rankComparator(GRADE_ORDER);
+    const secCmp = rankComparator(SECTION_ORDER);
+    const hierarchy = {};
+    for (const dv of divisions) {
+      const deptMap = rawTree.get(dv);
+      hierarchy[dv] = {};
+      for (const dept of Array.from(deptMap.keys()).sort((a, b) => a.localeCompare(b, "zh-Hant"))) {
+        const gradeMap = deptMap.get(dept);
+        hierarchy[dv][dept] = {};
+        for (const g of Array.from(gradeMap.keys()).sort(gradeCmp)) {
+          hierarchy[dv][dept][g] = Array.from(gradeMap.get(g)).sort(secCmp);
+        }
+      }
+    }
+    return { divisions, hierarchy };
+  }
+
+  function filterCourseListJs(
+    items,
+    { q = "", division = "", department = "", grade = "", section = "", courseType = "", status = "", className = "" }
+  ) {
     const qNorm = q.trim().toLowerCase();
     const clsQ = className.trim();
+    const deptQ = department.trim();
+    const gradeQ = grade.trim();
+    const sectionQ = section.trim();
     const exactCls = Boolean(clsQ) && items.some((c) => String(c.class_name || "").trim() === clsQ);
     return items.filter((c) => {
       if (division && c.division_name !== division) return false;
+      if (deptQ && c.department !== deptQ) return false;
+      if (gradeQ && !(Array.isArray(c.grades) && c.grades.includes(gradeQ))) return false;
+      if (sectionQ && !(Array.isArray(c.sections) && c.sections.includes(sectionQ))) return false;
       if (courseType && c.course_type !== courseType) return false;
       if (status && c.enrollment_status !== status) return false;
       if (clsQ) {
@@ -131,7 +206,7 @@
         }
       }
       if (qNorm) {
-        const hay = `${c.code} ${c.title_zh} ${c.title_en} ${c.teacher} ${c.class_name} ${c.note}`.toLowerCase();
+        const hay = `${c.code} ${c.title_zh} ${c.title_en} ${c.teacher} ${c.class_name} ${c.department || ""} ${c.note}`.toLowerCase();
         if (!hay.includes(qNorm)) return false;
       }
       return true;
@@ -274,6 +349,9 @@
       const all = bundle.courses || [];
       const filtered = filterCourseListJs(all, {
         division: sp.get("division") || "",
+        department: sp.get("department") || "",
+        grade: sp.get("grade") || "",
+        section: sp.get("section") || "",
         courseType: sp.get("course_type") || "",
         className: sp.get("class_name") || "",
       });
@@ -363,25 +441,11 @@
         by_division: groupBy("division_name", "其他/未分類"),
         run_timeline: computeRunTimelineJs(bundle, new Set(filtered.map((x) => x.code))),
         filter_options: (() => {
-          const divCls = {};
-          const allCls = new Set();
-          for (const item of all) {
-            const cn = String(item.class_name || "").trim();
-            if (cn) {
-              allCls.add(cn);
-              if (item.division_name) {
-                if (!divCls[item.division_name]) divCls[item.division_name] = new Set();
-                divCls[item.division_name].add(cn);
-              }
-            }
-          }
-          const divClsOut = {};
-          for (const [k, s] of Object.entries(divCls)) divClsOut[k] = Array.from(s).sort();
+          const { divisions, hierarchy } = buildHierarchyFromCoursesJs(all);
           return {
-            divisions: Array.from(new Set(all.map((x) => x.division_name).filter(Boolean))).sort(),
+            divisions,
+            hierarchy,
             course_types: Array.from(new Set(all.map((x) => x.course_type).filter(Boolean))).sort(),
-            class_names: Array.from(allCls).sort(),
-            division_classes: divClsOut,
           };
         })(),
       };
@@ -392,6 +456,9 @@
       const filtered = filterCourseListJs(bundle.courses || [], {
         q: sp.get("q") || "",
         division: sp.get("division") || "",
+        department: sp.get("department") || "",
+        grade: sp.get("grade") || "",
+        section: sp.get("section") || "",
         courseType: sp.get("course_type") || "",
         status: sp.get("status") || "",
         className: sp.get("class_name") || "",
@@ -432,27 +499,18 @@
     if (p.endsWith("/api/analytics/drops")) {
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
       const all = bundle.courses || [];
-      const allDivisions = Array.from(new Set(all.map((x) => x.division_name).filter(Boolean))).sort();
-      const allClassNames = Array.from(new Set(all.map((x) => String(x.class_name || "").trim()).filter(Boolean))).sort();
-      const divCls = {};
-      for (const item of all) {
-        const cn = String(item.class_name || "").trim();
-        if (item.division_name && cn) {
-          if (!divCls[item.division_name]) divCls[item.division_name] = new Set();
-          divCls[item.division_name].add(cn);
-        }
-      }
-      const divClsOut = {};
-      for (const [k, s] of Object.entries(divCls)) divClsOut[k] = Array.from(s).sort();
+      const { divisions, hierarchy } = buildHierarchyFromCoursesJs(all);
 
       const baseAll = filterCourseListJs(all, {
         division: sp.get("division") || "",
+        department: sp.get("department") || "",
+        grade: sp.get("grade") || "",
+        section: sp.get("section") || "",
         className: sp.get("class_name") || "",
       });
       const options = buildOptionsFromCoursesJs(baseAll);
-      options.divisions = allDivisions;
-      options.class_names = allClassNames;
-      options.division_classes = divClsOut;
+      options.divisions = divisions;
+      options.hierarchy = hierarchy;
       const subj = (sp.get("subject") || "").trim();
       const tch = (sp.get("teacher") || "").trim();
       const exact = options.subjects.includes(subj);
@@ -530,6 +588,9 @@
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
       const filtered = filterCourseListJs(bundle.courses || [], {
         division: sp.get("division") || "",
+        department: sp.get("department") || "",
+        grade: sp.get("grade") || "",
+        section: sp.get("section") || "",
         className: sp.get("class_name") || "",
       });
       const days = ["一", "二", "三", "四", "五", "六", "日"];
@@ -740,53 +801,91 @@
       : "已收錄資料";
   }
 
-  function syncClassSelect(selectId, divisionVal, filterOpts) {
-    const el = $(selectId);
-    if (!el || !filterOpts) return;
-    const prev = el.value;
-    const divMap = filterOpts.division_classes || {};
-    const allList = filterOpts.class_names || [];
+  const CASCADE_GROUPS = {
+    ov: { divId: "ovDivisionFilter", deptId: "ovDeptFilter", gradeId: "ovGradeFilter", secId: "ovSectionFilter" },
+    course: { divId: "courseDivisionFilter", deptId: "courseDeptFilter", gradeId: "courseGradeFilter", secId: "courseSectionFilter" },
+    drop: { divId: "dropDivisionFilter", deptId: "dropDeptFilter", gradeId: "dropGradeFilter", secId: "dropSectionFilter" },
+    hm: { divId: "hmDivisionFilter", deptId: "hmDeptFilter", gradeId: "hmGradeFilter", secId: "hmSectionFilter" },
+  };
 
-    if (divisionVal) {
-      const list = divMap[divisionVal] || [];
-      el.innerHTML =
-        `<option value="">全部班級（${list.length}）</option>` +
-        list.map((cn) => `<option value="${escapeHtml(cn)}">${escapeHtml(cn)}</option>`).join("");
-      el.value = list.includes(prev) ? prev : "";
-      return;
+  function syncCascadeGroup(groupIds, filterOpts, overrideVals = null) {
+    const divEl = $(groupIds.divId);
+    const deptEl = $(groupIds.deptId);
+    const gradeEl = $(groupIds.gradeId);
+    const secEl = $(groupIds.secId);
+    if (!divEl || !deptEl || !gradeEl || !secEl || !filterOpts) return { division: "", department: "", grade: "", section: "" };
+
+    const divisions = filterOpts.divisions || [];
+    const hierarchy = filterOpts.hierarchy || {};
+
+    const wantDiv = overrideVals ? overrideVals.division : divEl.value;
+    divEl.innerHTML = `<option value="">全部學制</option>` +
+      divisions.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("");
+    const activeDiv = divisions.includes(wantDiv) ? wantDiv : "";
+    divEl.value = activeDiv;
+
+    if (!activeDiv) {
+      deptEl.innerHTML = `<option value="">請先選學制</option>`;
+      deptEl.value = "";
+      deptEl.disabled = true;
+      gradeEl.innerHTML = `<option value="">請先選科別</option>`;
+      gradeEl.value = "";
+      gradeEl.disabled = true;
+      secEl.innerHTML = `<option value="">請先選年級</option>`;
+      secEl.value = "";
+      secEl.disabled = true;
+      return { division: "", department: "", grade: "", section: "" };
     }
 
-    const grouped = Object.entries(divMap).sort((a, b) => a[0].localeCompare(b[0], "zh-Hant"));
-    let html = `<option value="">全部班級（${allList.length}）</option>`;
-    const assigned = new Set();
-    for (const [dv, list] of grouped) {
-      if (!list.length) continue;
-      list.forEach((cn) => assigned.add(cn));
-      html += `<optgroup label="${escapeHtml(dv)}（${list.length}）">`;
-      html += list.map((cn) => `<option value="${escapeHtml(cn)}">${escapeHtml(cn)}</option>`).join("");
-      html += `</optgroup>`;
+    const deptMap = hierarchy[activeDiv] || {};
+    const depts = Object.keys(deptMap);
+    const wantDept = overrideVals ? overrideVals.department : deptEl.value;
+    deptEl.disabled = false;
+    deptEl.innerHTML = `<option value="">全部科別（${depts.length}）</option>` +
+      depts.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("");
+    const activeDept = depts.includes(wantDept) ? wantDept : "";
+    deptEl.value = activeDept;
+
+    if (!activeDept) {
+      gradeEl.innerHTML = `<option value="">請先選科別</option>`;
+      gradeEl.value = "";
+      gradeEl.disabled = true;
+      secEl.innerHTML = `<option value="">請先選年級</option>`;
+      secEl.value = "";
+      secEl.disabled = true;
+      return { division: activeDiv, department: "", grade: "", section: "" };
     }
-    const rest = allList.filter((cn) => !assigned.has(cn));
-    if (rest.length) {
-      html += `<optgroup label="其他班級（${rest.length}）">`;
-      html += rest.map((cn) => `<option value="${escapeHtml(cn)}">${escapeHtml(cn)}</option>`).join("");
-      html += `</optgroup>`;
+
+    const gradeMap = deptMap[activeDept] || {};
+    const grades = Object.keys(gradeMap);
+    const wantGrade = overrideVals ? overrideVals.grade : gradeEl.value;
+    gradeEl.disabled = false;
+    gradeEl.innerHTML = `<option value="">全部年級</option>` +
+      grades.map((g) => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("");
+    const activeGrade = grades.includes(wantGrade) ? wantGrade : "";
+    gradeEl.value = activeGrade;
+
+    if (!activeGrade) {
+      secEl.innerHTML = `<option value="">請先選年級</option>`;
+      secEl.value = "";
+      secEl.disabled = true;
+      return { division: activeDiv, department: activeDept, grade: "", section: "" };
     }
-    el.innerHTML = html;
-    el.value = allList.includes(prev) ? prev : "";
+
+    const secs = gradeMap[activeGrade] || [];
+    const wantSec = overrideVals ? overrideVals.section : secEl.value;
+    secEl.disabled = false;
+    secEl.innerHTML = `<option value="">全部班級</option>` +
+      secs.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
+    const activeSec = secs.includes(wantSec) ? wantSec : "";
+    secEl.value = activeSec;
+
+    return { division: activeDiv, department: activeDept, grade: activeGrade, section: activeSec };
   }
 
   function syncFilterDropdowns(filterOpts) {
     state.filterOptions = filterOpts;
-    const divisions = filterOpts?.divisions || [];
     const courseTypes = filterOpts?.course_types || [];
-    for (const id of ["ovDivisionFilter", "courseDivisionFilter", "hmDivisionFilter"]) {
-      const el = $(id);
-      const prev = el.value;
-      el.innerHTML = `<option value="">全部學制</option>` +
-        divisions.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("");
-      if (divisions.includes(prev)) el.value = prev;
-    }
     for (const id of ["ovCourseTypeFilter", "courseTypeFilter"]) {
       const el = $(id);
       const prev = el.value;
@@ -794,9 +893,9 @@
         courseTypes.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
       if (courseTypes.includes(prev)) el.value = prev;
     }
-    syncClassSelect("ovClassFilter", $("ovDivisionFilter").value, filterOpts);
-    syncClassSelect("courseClassFilter", $("courseDivisionFilter").value, filterOpts);
-    syncClassSelect("hmClassFilter", $("hmDivisionFilter").value, filterOpts);
+    syncCascadeGroup(CASCADE_GROUPS.ov, filterOpts);
+    syncCascadeGroup(CASCADE_GROUPS.course, filterOpts);
+    syncCascadeGroup(CASCADE_GROUPS.hm, filterOpts);
   }
 
   async function ensureFilterOptionsLoaded() {
@@ -822,12 +921,16 @@
   }
 
   async function loadOverview() {
-    const div = encodeURIComponent($("ovDivisionFilter").value);
-    const ct = encodeURIComponent($("ovCourseTypeFilter").value);
-    const cls = encodeURIComponent($("ovClassFilter").value);
-    const data = await apiFetch(
-      `/api/analytics/overview?schyy=${state.currentSchyy}&smt=${state.currentSmt}&division=${div}&course_type=${ct}&class_name=${cls}`
-    );
+    const params = new URLSearchParams({
+      schyy: state.currentSchyy,
+      smt: state.currentSmt,
+      division: $("ovDivisionFilter").value,
+      department: $("ovDeptFilter").value,
+      grade: $("ovGradeFilter").value,
+      section: $("ovSectionFilter").value,
+      course_type: $("ovCourseTypeFilter").value,
+    });
+    const data = await apiFetch(`/api/analytics/overview?${params.toString()}`);
     syncFilterDropdowns(data.filter_options);
 
     const k = data.kpis;
@@ -963,9 +1066,11 @@
       smt: state.currentSmt,
       q: $("courseSearchInput").value.trim(),
       division: $("courseDivisionFilter").value,
+      department: $("courseDeptFilter").value,
+      grade: $("courseGradeFilter").value,
+      section: $("courseSectionFilter").value,
       course_type: $("courseTypeFilter").value,
       status: $("courseStatusFilter").value,
-      class_name: $("courseClassFilter").value.trim(),
       sort_by: sortBy,
       sort_dir: sortDir || "desc",
       page: String(state.coursePage),
@@ -1122,30 +1227,36 @@
       subject: state.dropSubject,
       teacher: state.dropTeacher,
       division: state.dropDivision,
-      class_name: state.dropClassName,
+      department: state.dropDepartment,
+      grade: state.dropGrade,
+      section: state.dropSection,
     });
     const data = await apiFetch(`/api/analytics/drops?${params.toString()}`);
     const opts = data.options || {};
-    const divEl = $("dropDivisionFilter");
-    const divs = opts.divisions || [];
-    divEl.innerHTML = `<option value="">全部學制</option>` +
-      divs.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("");
-    divEl.value = divs.includes(state.dropDivision) ? state.dropDivision : "";
-    state.dropDivision = divEl.value;
-
-    $("dropClassFilter").value = state.dropClassName;
-    syncClassSelect("dropClassFilter", state.dropDivision, opts);
-    state.dropClassName = $("dropClassFilter").value;
+    const synced = syncCascadeGroup(CASCADE_GROUPS.drop, opts, {
+      division: state.dropDivision,
+      department: state.dropDepartment,
+      grade: state.dropGrade,
+      section: state.dropSection,
+    });
+    state.dropDivision = synced.division;
+    state.dropDepartment = synced.department;
+    state.dropGrade = synced.grade;
+    state.dropSection = synced.section;
 
     syncDropSelectors(opts);
 
     const s = data.summary;
     const filterDesc = [
-      state.dropDivision ? `學制：${state.dropDivision}` : "全部學制",
-      state.dropClassName ? `班級：${state.dropClassName}` : "全部班級",
+      state.dropDivision || "全部學制",
+      state.dropDepartment || null,
+      state.dropGrade || null,
+      state.dropSection || null,
       state.dropSubject ? `科目：${state.dropSubject}` : "全部科目",
       state.dropTeacher ? `老師：${state.dropTeacher}` : "全部老師",
-    ].join(" ・ ");
+    ]
+      .filter(Boolean)
+      .join(" ・ ");
     $("dropTrendHint").textContent = `${state.currentSchyy}-${state.currentSmt} 學期 ・ ${filterDesc}`;
 
     $("dropSummaryRow").innerHTML = `
@@ -1301,11 +1412,15 @@
   }
 
   async function loadHeatmap() {
-    const div = encodeURIComponent($("hmDivisionFilter").value);
-    const cls = encodeURIComponent($("hmClassFilter").value.trim());
-    const data = await apiFetch(
-      `/api/analytics/heatmap?schyy=${state.currentSchyy}&smt=${state.currentSmt}&division=${div}&class_name=${cls}`
-    );
+    const params = new URLSearchParams({
+      schyy: state.currentSchyy,
+      smt: state.currentSmt,
+      division: $("hmDivisionFilter").value,
+      department: $("hmDeptFilter").value,
+      grade: $("hmGradeFilter").value,
+      section: $("hmSectionFilter").value,
+    });
+    const data = await apiFetch(`/api/analytics/heatmap?${params.toString()}`);
     const metric = $("heatmapMetricSelect").value;
     const cellMap = new Map();
     let maxVal = 0;
@@ -1685,10 +1800,14 @@
       state.dropSubject = "";
       state.dropTeacher = "";
       state.dropDivision = "";
-      state.dropClassName = "";
+      state.dropDepartment = "";
+      state.dropGrade = "";
+      state.dropSection = "";
       state.filterOptions = null;
-      for (const id of ["ovDivisionFilter", "courseDivisionFilter", "hmDivisionFilter", "dropDivisionFilter", "ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter"]) {
-        if ($(id)) $(id).value = "";
+      for (const grp of Object.values(CASCADE_GROUPS)) {
+        for (const id of Object.values(grp)) {
+          if ($(id)) $(id).value = "";
+        }
       }
       const selectedSem = state.semesters.find((item) => `${item.schyy}:${item.smt}` === `${y}:${s}`);
       $("headerLastUpdated").textContent = selectedSem?.latest_captured_at
@@ -1712,13 +1831,26 @@
       }
     });
 
-    $("ovDivisionFilter").addEventListener("change", () => {
-      syncClassSelect("ovClassFilter", $("ovDivisionFilter").value, state.filterOptions);
-      loadOverview().catch((e) => showToast(e.message, true));
-    });
-    $("ovClassFilter").addEventListener("change", () =>
-      loadOverview().catch((e) => showToast(e.message, true))
-    );
+    const resetChildrenOnCascadeChange = (grp, changedKey) => {
+      if (changedKey === "divId") {
+        $(grp.deptId).value = "";
+        $(grp.gradeId).value = "";
+        $(grp.secId).value = "";
+      } else if (changedKey === "deptId") {
+        $(grp.gradeId).value = "";
+        $(grp.secId).value = "";
+      } else if (changedKey === "gradeId") {
+        $(grp.secId).value = "";
+      }
+    };
+
+    for (const key of ["divId", "deptId", "gradeId", "secId"]) {
+      $(CASCADE_GROUPS.ov[key]).addEventListener("change", () => {
+        resetChildrenOnCascadeChange(CASCADE_GROUPS.ov, key);
+        syncCascadeGroup(CASCADE_GROUPS.ov, state.filterOptions);
+        loadOverview().catch((e) => showToast(e.message, true));
+      });
+    }
     $("ovCourseTypeFilter").addEventListener("change", () =>
       loadOverview().catch((e) => showToast(e.message, true))
     );
@@ -1731,12 +1863,15 @@
         loadCourses().catch((e) => showToast(e.message, true));
       }, 220);
     });
-    $("courseDivisionFilter").addEventListener("change", () => {
-      syncClassSelect("courseClassFilter", $("courseDivisionFilter").value, state.filterOptions);
-      state.coursePage = 1;
-      loadCourses().catch((e) => showToast(e.message, true));
-    });
-    for (const id of ["courseClassFilter", "courseTypeFilter", "courseStatusFilter", "courseSortSelect"]) {
+    for (const key of ["divId", "deptId", "gradeId", "secId"]) {
+      $(CASCADE_GROUPS.course[key]).addEventListener("change", () => {
+        resetChildrenOnCascadeChange(CASCADE_GROUPS.course, key);
+        syncCascadeGroup(CASCADE_GROUPS.course, state.filterOptions);
+        state.coursePage = 1;
+        loadCourses().catch((e) => showToast(e.message, true));
+      });
+    }
+    for (const id of ["courseTypeFilter", "courseStatusFilter", "courseSortSelect"]) {
       $(id).addEventListener("change", () => {
         state.coursePage = 1;
         loadCourses().catch((e) => showToast(e.message, true));
@@ -1762,11 +1897,24 @@
 
     $("dropDivisionFilter").addEventListener("change", (e) => {
       state.dropDivision = e.target.value;
-      state.dropClassName = "";
+      state.dropDepartment = "";
+      state.dropGrade = "";
+      state.dropSection = "";
       loadDropAnalysis().catch((err) => showToast(err.message, true));
     });
-    $("dropClassFilter").addEventListener("change", (e) => {
-      state.dropClassName = e.target.value;
+    $("dropDeptFilter").addEventListener("change", (e) => {
+      state.dropDepartment = e.target.value;
+      state.dropGrade = "";
+      state.dropSection = "";
+      loadDropAnalysis().catch((err) => showToast(err.message, true));
+    });
+    $("dropGradeFilter").addEventListener("change", (e) => {
+      state.dropGrade = e.target.value;
+      state.dropSection = "";
+      loadDropAnalysis().catch((err) => showToast(err.message, true));
+    });
+    $("dropSectionFilter").addEventListener("change", (e) => {
+      state.dropSection = e.target.value;
       loadDropAnalysis().catch((err) => showToast(err.message, true));
     });
 
@@ -1782,9 +1930,12 @@
       state.dropSubject = "";
       state.dropTeacher = "";
       state.dropDivision = "";
-      state.dropClassName = "";
-      $("dropDivisionFilter").value = "";
-      $("dropClassFilter").value = "";
+      state.dropDepartment = "";
+      state.dropGrade = "";
+      state.dropSection = "";
+      for (const id of Object.values(CASCADE_GROUPS.drop)) {
+        if ($(id)) $(id).value = "";
+      }
       loadDropAnalysis().catch((err) => showToast(err.message, true));
     });
     $("btnDropToCompare").addEventListener("click", () => {
@@ -1819,13 +1970,13 @@
     $("heatmapMetricSelect").addEventListener("change", () =>
       loadHeatmap().catch((e) => showToast(e.message, true))
     );
-    $("hmDivisionFilter").addEventListener("change", () => {
-      syncClassSelect("hmClassFilter", $("hmDivisionFilter").value, state.filterOptions);
-      loadHeatmap().catch((e) => showToast(e.message, true));
-    });
-    $("hmClassFilter").addEventListener("change", () =>
-      loadHeatmap().catch((e) => showToast(e.message, true))
-    );
+    for (const key of ["divId", "deptId", "gradeId", "secId"]) {
+      $(CASCADE_GROUPS.hm[key]).addEventListener("change", () => {
+        resetChildrenOnCascadeChange(CASCADE_GROUPS.hm, key);
+        syncCascadeGroup(CASCADE_GROUPS.hm, state.filterOptions);
+        loadHeatmap().catch((e) => showToast(e.message, true));
+      });
+    }
 
     $("btnHistSearch").addEventListener("click", () => loadHistorical().catch((e) => showToast(e.message, true)));
 
