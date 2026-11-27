@@ -7,7 +7,9 @@
     coursePage: 1,
     dropSubject: "",
     dropTeacher: "",
+    dropClassName: "",
     dropOptions: null,
+    filterOptions: null,
     compareBase: "",
     compareList: null,
     compareSubject: "",
@@ -111,12 +113,22 @@
       .filter(Boolean);
   }
 
-  function filterCourseListJs(items, { q = "", division = "", courseType = "", status = "" }) {
+  function filterCourseListJs(items, { q = "", division = "", courseType = "", status = "", className = "" }) {
     const qNorm = q.trim().toLowerCase();
+    const clsQ = className.trim();
+    const exactCls = Boolean(clsQ) && items.some((c) => String(c.class_name || "").trim() === clsQ);
     return items.filter((c) => {
       if (division && c.division_name !== division) return false;
       if (courseType && c.course_type !== courseType) return false;
       if (status && c.enrollment_status !== status) return false;
+      if (clsQ) {
+        const itemCls = String(c.class_name || "").trim();
+        if (exactCls) {
+          if (itemCls !== clsQ) return false;
+        } else if (!itemCls.toLowerCase().includes(clsQ.toLowerCase())) {
+          return false;
+        }
+      }
       if (qNorm) {
         const hay = `${c.code} ${c.title_zh} ${c.title_en} ${c.teacher} ${c.class_name} ${c.note}`.toLowerCase();
         if (!hay.includes(qNorm)) return false;
@@ -262,6 +274,7 @@
       const filtered = filterCourseListJs(all, {
         division: sp.get("division") || "",
         courseType: sp.get("course_type") || "",
+        className: sp.get("class_name") || "",
       });
       const capped = filtered.filter((x) => x.cap !== null && x.cap > 0);
       const frs = capped.map((x) => x.fill_rate).filter((v) => v !== null).sort((a, b) => a - b);
@@ -348,10 +361,28 @@
         by_course_type: groupBy("course_type", "未標註"),
         by_division: groupBy("division_name", "其他/未分類"),
         run_timeline: computeRunTimelineJs(bundle, new Set(filtered.map((x) => x.code))),
-        filter_options: {
-          divisions: Array.from(new Set(all.map((x) => x.division_name).filter(Boolean))).sort(),
-          course_types: Array.from(new Set(all.map((x) => x.course_type).filter(Boolean))).sort(),
-        },
+        filter_options: (() => {
+          const divCls = {};
+          const allCls = new Set();
+          for (const item of all) {
+            const cn = String(item.class_name || "").trim();
+            if (cn) {
+              allCls.add(cn);
+              if (item.division_name) {
+                if (!divCls[item.division_name]) divCls[item.division_name] = new Set();
+                divCls[item.division_name].add(cn);
+              }
+            }
+          }
+          const divClsOut = {};
+          for (const [k, s] of Object.entries(divCls)) divClsOut[k] = Array.from(s).sort();
+          return {
+            divisions: Array.from(new Set(all.map((x) => x.division_name).filter(Boolean))).sort(),
+            course_types: Array.from(new Set(all.map((x) => x.course_type).filter(Boolean))).sort(),
+            class_names: Array.from(allCls).sort(),
+            division_classes: divClsOut,
+          };
+        })(),
       };
     }
 
@@ -362,6 +393,7 @@
         division: sp.get("division") || "",
         courseType: sp.get("course_type") || "",
         status: sp.get("status") || "",
+        className: sp.get("class_name") || "",
       });
       const sortBy = sp.get("sort_by") || "fill_rate";
       const reverse = (sp.get("sort_dir") || "desc") !== "asc";
@@ -399,11 +431,14 @@
     if (p.endsWith("/api/analytics/drops")) {
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
       const all = bundle.courses || [];
-      const options = buildOptionsFromCoursesJs(all);
+      const allClassNames = Array.from(new Set(all.map((x) => String(x.class_name || "").trim()).filter(Boolean))).sort();
+      const baseAll = filterCourseListJs(all, { className: sp.get("class_name") || "" });
+      const options = buildOptionsFromCoursesJs(baseAll);
+      options.class_names = allClassNames;
       const subj = (sp.get("subject") || "").trim();
       const tch = (sp.get("teacher") || "").trim();
       const exact = options.subjects.includes(subj);
-      const filtered = all.filter((c) => {
+      const filtered = baseAll.filter((c) => {
         if (subj) {
           if (exact ? c.title_zh !== subj : !c.title_zh.toLowerCase().includes(subj.toLowerCase())) return false;
         }
@@ -475,7 +510,10 @@
 
     if (p.endsWith("/api/analytics/heatmap")) {
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
-      const filtered = filterCourseListJs(bundle.courses || [], { division: sp.get("division") || "" });
+      const filtered = filterCourseListJs(bundle.courses || [], {
+        division: sp.get("division") || "",
+        className: sp.get("class_name") || "",
+      });
       const days = ["一", "二", "三", "四", "五", "六", "日"];
       const grid = new Map();
       for (const c of filtered) {
@@ -684,7 +722,17 @@
       : "已收錄資料";
   }
 
+  function syncClassDatalist(datalistId, divisionVal, filterOpts) {
+    const el = $(datalistId);
+    if (!el || !filterOpts) return;
+    const list = divisionVal
+      ? filterOpts.division_classes?.[divisionVal] || []
+      : filterOpts.class_names || [];
+    el.innerHTML = list.map((cn) => `<option value="${escapeHtml(cn)}"></option>`).join("");
+  }
+
   function syncFilterDropdowns(filterOpts) {
+    state.filterOptions = filterOpts;
     const divisions = filterOpts?.divisions || [];
     const courseTypes = filterOpts?.course_types || [];
     for (const id of ["ovDivisionFilter", "courseDivisionFilter", "hmDivisionFilter"]) {
@@ -701,6 +749,9 @@
         courseTypes.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
       if (courseTypes.includes(prev)) el.value = prev;
     }
+    syncClassDatalist("dlOvClasses", $("ovDivisionFilter").value, filterOpts);
+    syncClassDatalist("dlCourseClasses", $("courseDivisionFilter").value, filterOpts);
+    syncClassDatalist("dlHmClasses", $("hmDivisionFilter").value, filterOpts);
   }
 
   async function refreshActiveTab() {
@@ -714,8 +765,9 @@
   async function loadOverview() {
     const div = encodeURIComponent($("ovDivisionFilter").value);
     const ct = encodeURIComponent($("ovCourseTypeFilter").value);
+    const cls = encodeURIComponent($("ovClassFilter").value.trim());
     const data = await apiFetch(
-      `/api/analytics/overview?schyy=${state.currentSchyy}&smt=${state.currentSmt}&division=${div}&course_type=${ct}`
+      `/api/analytics/overview?schyy=${state.currentSchyy}&smt=${state.currentSmt}&division=${div}&course_type=${ct}&class_name=${cls}`
     );
     syncFilterDropdowns(data.filter_options);
 
@@ -854,6 +906,7 @@
       division: $("courseDivisionFilter").value,
       course_type: $("courseTypeFilter").value,
       status: $("courseStatusFilter").value,
+      class_name: $("courseClassFilter").value.trim(),
       sort_by: sortBy,
       sort_dir: sortDir || "desc",
       page: String(state.coursePage),
@@ -1009,12 +1062,17 @@
       smt: state.currentSmt,
       subject: state.dropSubject,
       teacher: state.dropTeacher,
+      class_name: state.dropClassName,
     });
     const data = await apiFetch(`/api/analytics/drops?${params.toString()}`);
     syncDropSelectors(data.options || {});
+    $("dlDropClasses").innerHTML = (data.options?.class_names || [])
+      .map((cn) => `<option value="${escapeHtml(cn)}"></option>`)
+      .join("");
 
     const s = data.summary;
     const filterDesc = [
+      state.dropClassName ? `班級：${state.dropClassName}` : "全部班級",
       state.dropSubject ? `科目：${state.dropSubject}` : "全部科目",
       state.dropTeacher ? `老師：${state.dropTeacher}` : "全部老師",
     ].join(" ・ ");
@@ -1174,8 +1232,9 @@
 
   async function loadHeatmap() {
     const div = encodeURIComponent($("hmDivisionFilter").value);
+    const cls = encodeURIComponent($("hmClassFilter").value.trim());
     const data = await apiFetch(
-      `/api/analytics/heatmap?schyy=${state.currentSchyy}&smt=${state.currentSmt}&division=${div}`
+      `/api/analytics/heatmap?schyy=${state.currentSchyy}&smt=${state.currentSmt}&division=${div}&class_name=${cls}`
     );
     const metric = $("heatmapMetricSelect").value;
     const cellMap = new Map();
@@ -1555,6 +1614,10 @@
       state.coursePage = 1;
       state.dropSubject = "";
       state.dropTeacher = "";
+      state.dropClassName = "";
+      for (const id of ["ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter"]) {
+        if ($(id)) $(id).value = "";
+      }
       const selectedSem = state.semesters.find((item) => `${item.schyy}:${item.smt}` === `${y}:${s}`);
       $("headerLastUpdated").textContent = selectedSem?.latest_captured_at
         ? `更新於 ${selectedSem.latest_captured_at.slice(0, 16).replace("T", " ")}`
@@ -1577,19 +1640,39 @@
       }
     });
 
-    for (const id of ["ovDivisionFilter", "ovCourseTypeFilter"]) {
-      $(id).addEventListener("change", () => loadOverview().catch((e) => showToast(e.message, true)));
-    }
+    $("ovDivisionFilter").addEventListener("change", () => {
+      syncClassDatalist("dlOvClasses", $("ovDivisionFilter").value, state.filterOptions);
+      loadOverview().catch((e) => showToast(e.message, true));
+    });
+    $("ovCourseTypeFilter").addEventListener("change", () =>
+      loadOverview().catch((e) => showToast(e.message, true))
+    );
+
+    let ovClassTimer = null;
+    const triggerOvClass = () => {
+      clearTimeout(ovClassTimer);
+      ovClassTimer = setTimeout(() => loadOverview().catch((e) => showToast(e.message, true)), 220);
+    };
+    $("ovClassFilter").addEventListener("input", triggerOvClass);
+    $("ovClassFilter").addEventListener("change", triggerOvClass);
 
     let searchTimer = null;
-    $("courseSearchInput").addEventListener("input", () => {
+    const triggerCourseSearch = () => {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
         state.coursePage = 1;
         loadCourses().catch((e) => showToast(e.message, true));
-      }, 250);
+      }, 220);
+    };
+    $("courseSearchInput").addEventListener("input", triggerCourseSearch);
+    $("courseClassFilter").addEventListener("input", triggerCourseSearch);
+    $("courseClassFilter").addEventListener("change", triggerCourseSearch);
+    $("courseDivisionFilter").addEventListener("change", () => {
+      syncClassDatalist("dlCourseClasses", $("courseDivisionFilter").value, state.filterOptions);
+      state.coursePage = 1;
+      loadCourses().catch((e) => showToast(e.message, true));
     });
-    for (const id of ["courseDivisionFilter", "courseTypeFilter", "courseStatusFilter", "courseSortSelect"]) {
+    for (const id of ["courseTypeFilter", "courseStatusFilter", "courseSortSelect"]) {
       $(id).addEventListener("change", () => {
         state.coursePage = 1;
         loadCourses().catch((e) => showToast(e.message, true));
@@ -1613,6 +1696,17 @@
       });
     }
 
+    let dropClassTimer = null;
+    const triggerDropClass = () => {
+      clearTimeout(dropClassTimer);
+      dropClassTimer = setTimeout(() => {
+        state.dropClassName = $("dropClassFilter").value.trim();
+        loadDropAnalysis().catch((err) => showToast(err.message, true));
+      }, 220);
+    };
+    $("dropClassFilter").addEventListener("input", triggerDropClass);
+    $("dropClassFilter").addEventListener("change", triggerDropClass);
+
     $("dropSubjectSelect").addEventListener("change", (e) => {
       state.dropSubject = e.target.value;
       loadDropAnalysis().catch((err) => showToast(err.message, true));
@@ -1624,6 +1718,8 @@
     $("btnDropReset").addEventListener("click", () => {
       state.dropSubject = "";
       state.dropTeacher = "";
+      state.dropClassName = "";
+      $("dropClassFilter").value = "";
       loadDropAnalysis().catch((err) => showToast(err.message, true));
     });
     $("btnDropToCompare").addEventListener("click", () => {
@@ -1655,9 +1751,20 @@
       if (ev.target === $("courseModal")) $("courseModal").classList.add("hidden");
     });
 
-    for (const id of ["heatmapMetricSelect", "hmDivisionFilter"]) {
-      $(id).addEventListener("change", () => loadHeatmap().catch((e) => showToast(e.message, true)));
-    }
+    $("heatmapMetricSelect").addEventListener("change", () =>
+      loadHeatmap().catch((e) => showToast(e.message, true))
+    );
+    $("hmDivisionFilter").addEventListener("change", () => {
+      syncClassDatalist("dlHmClasses", $("hmDivisionFilter").value, state.filterOptions);
+      loadHeatmap().catch((e) => showToast(e.message, true));
+    });
+    let hmClassTimer = null;
+    const triggerHmClass = () => {
+      clearTimeout(hmClassTimer);
+      hmClassTimer = setTimeout(() => loadHeatmap().catch((e) => showToast(e.message, true)), 220);
+    };
+    $("hmClassFilter").addEventListener("input", triggerHmClass);
+    $("hmClassFilter").addEventListener("change", triggerHmClass);
 
     $("btnHistSearch").addEventListener("click", () => loadHistorical().catch((e) => showToast(e.message, true)));
 

@@ -68,6 +68,11 @@
               <option value="">全部修別</option>
             </select>
           </label>
+          <label class="control-group">
+            <span class="control-label">班級選擇</span>
+            <input id="ovClassFilter" type="search" list="dlOvClasses" class="text-input" placeholder="全部班級（可輸入搜尋）" />
+            <datalist id="dlOvClasses"></datalist>
+          </label>
           <span id="ovLastUpdated" class="meta-note"></span>
         </div>
 
@@ -148,6 +153,8 @@
           <select id="courseDivisionFilter" class="select-input">
             <option value="">全部學制</option>
           </select>
+          <input id="courseClassFilter" type="search" list="dlCourseClasses" class="text-input" placeholder="全部班級（可輸入）" />
+          <datalist id="dlCourseClasses"></datalist>
           <select id="courseTypeFilter" class="select-input">
             <option value="">全部修別</option>
           </select>
@@ -215,6 +222,11 @@
             <span class="panel-sub">僅比較目前所選單一學期內的快照變化，可聯動篩選科目與授課老師</span>
           </div>
           <div class="filter-bar">
+            <label class="control-group">
+              <span class="control-label">選擇班級</span>
+              <input id="dropClassFilter" type="search" list="dlDropClasses" class="text-input" placeholder="全部班級（可輸入）" />
+              <datalist id="dlDropClasses"></datalist>
+            </label>
             <label class="control-group">
               <span class="control-label">選擇科目</span>
               <select id="dropSubjectSelect" class="select-input select-wide">
@@ -413,6 +425,11 @@
             <select id="hmDivisionFilter" class="select-input">
               <option value="">全部學制</option>
             </select>
+          </label>
+          <label class="control-group">
+            <span class="control-label">班級選擇</span>
+            <input id="hmClassFilter" type="search" list="dlHmClasses" class="text-input" placeholder="全部班級（可輸入）" />
+            <datalist id="dlHmClasses"></datalist>
           </label>
           <span class="meta-note">點擊任一時段格可檢視該時段熱門課程名單</span>
         </div>

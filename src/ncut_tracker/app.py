@@ -127,6 +127,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         smt: str = Query(...),
         division: str = Query(default=""),
         course_type: str = Query(default=""),
+        class_name: str = Query(default=""),
     ) -> dict[str, Any]:
         return compute_overview(
             resolved_db,
@@ -134,6 +135,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             smt=smt,
             division=division,
             course_type=course_type,
+            class_name=class_name,
         )
 
     @app.get("/api/analytics/courses")
@@ -145,6 +147,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         course_type: str = Query(default=""),
         status: str = Query(default=""),
         dptcd: str = Query(default=""),
+        class_name: str = Query(default=""),
         sort_by: str = Query(default="fill_rate"),
         sort_dir: str = Query(default="desc"),
         page: int = Query(default=1, ge=1),
@@ -159,6 +162,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             course_type=course_type,
             status=status,
             dptcd=dptcd,
+            class_name=class_name,
             sort_by=sort_by,
             sort_dir=sort_dir,
             page=page,
@@ -186,6 +190,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         smt: str = Query(...),
         subject: str = Query(default=""),
         teacher: str = Query(default=""),
+        class_name: str = Query(default=""),
     ) -> dict[str, Any]:
         return compute_drop_analysis(
             resolved_db,
@@ -193,6 +198,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             smt=smt,
             subject=subject,
             teacher=teacher,
+            class_name=class_name,
         )
 
     @app.get("/api/analytics/heatmap")
@@ -201,6 +207,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         smt: str = Query(...),
         division: str = Query(default=""),
         course_type: str = Query(default=""),
+        class_name: str = Query(default=""),
     ) -> dict[str, Any]:
         return compute_heatmap(
             resolved_db,
@@ -208,6 +215,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             smt=smt,
             division=division,
             course_type=course_type,
+            class_name=class_name,
         )
 
     @app.get("/api/analytics/historical")
@@ -253,6 +261,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         division: str = Query(default=""),
         course_type: str = Query(default=""),
         status: str = Query(default=""),
+        class_name: str = Query(default=""),
     ) -> Response:
         content = export_courses_csv(
             resolved_db,
@@ -262,6 +271,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             division=division,
             course_type=course_type,
             status=status,
+            class_name=class_name,
         )
         filename = f"ncut_courses_{schyy}_{smt}.csv"
         return Response(
@@ -278,6 +288,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         division: str = Query(default=""),
         course_type: str = Query(default=""),
         status: str = Query(default=""),
+        class_name: str = Query(default=""),
     ) -> JSONResponse:
         payload = export_courses_json(
             resolved_db,
@@ -287,6 +298,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             division=division,
             course_type=course_type,
             status=status,
+            class_name=class_name,
         )
         filename = f"ncut_courses_{schyy}_{smt}.json"
         return JSONResponse(

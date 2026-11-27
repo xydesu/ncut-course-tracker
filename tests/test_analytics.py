@@ -270,6 +270,69 @@ def test_drop_analysis_by_subject_teacher_and_semester_isolation(tmp_path: Path)
     assert res_old["summary"]["drop_rate"] is None
 
 
+def test_class_name_filtering_across_endpoints(tmp_path: Path) -> None:
+    db_path = tmp_path / "cls_test.db"
+    init_db(db_path)
+
+    rid = create_scrape_run(db_path, schyy="115", smt="1", scope_type="all")
+    save_scraped_courses(
+        db_path,
+        run_id=rid,
+        schyy="115",
+        smt="1",
+        captured_at="2026-09-01T10:00:00+08:00",
+        courses=[
+            {
+                "code": "2001",
+                "title_zh": "電路學",
+                "raw_title": "電路學(四技日間部)",
+                "division_name": "四技日間部",
+                "class_name": "四子二甲",
+                "cap": 50,
+                "registered": 45,
+                "teacher": "林老師",
+                "course_type": "必修",
+                "schedule_raw": "一 02-04",
+            },
+            {
+                "code": "2002",
+                "title_zh": "微處理機",
+                "raw_title": "微處理機(四技進修部)",
+                "division_name": "四技進修部",
+                "class_name": "夜四子三甲",
+                "cap": 50,
+                "registered": 30,
+                "teacher": "陳老師",
+                "course_type": "選修",
+                "schedule_raw": "二 11-12",
+            },
+        ],
+    )
+    finish_scrape_run(db_path, rid, status="completed", total_pages=1, completed_pages=1, courses_count=2)
+
+    ov_all = compute_overview(db_path, schyy="115", smt="1")
+    assert ov_all["filter_options"]["class_names"] == ["四子二甲", "夜四子三甲"]
+    assert ov_all["filter_options"]["division_classes"] == {
+        "四技日間部": ["四子二甲"],
+        "四技進修部": ["夜四子三甲"],
+    }
+
+    ov_cls = compute_overview(db_path, schyy="115", smt="1", class_name="四子二甲")
+    assert ov_cls["kpis"]["total_courses"] == 1
+    assert ov_cls["kpis"]["total_registered"] == 45
+
+    drops_cls = compute_drop_analysis(db_path, schyy="115", smt="1", class_name="夜四子")
+    assert drops_cls["summary"]["course_count"] == 1
+    assert drops_cls["options"]["subjects"] == ["微處理機"]
+    assert drops_cls["options"]["class_names"] == ["四子二甲", "夜四子三甲"]
+
+    hm_cls = compute_heatmap(db_path, schyy="115", smt="1", class_name="四子二甲")
+    mon_p2 = next(c for c in hm_cls["cells"] if c["day"] == "一" and c["period"] == 2)
+    tue_p11 = next(c for c in hm_cls["cells"] if c["day"] == "二" and c["period"] == 11)
+    assert mon_p2["course_count"] == 1
+    assert tue_p11["course_count"] == 0
+
+
 def test_semester_comparison_single_vs_multi(tmp_path: Path) -> None:
     db_path = tmp_path / "cmp_test.db"
     init_db(db_path)

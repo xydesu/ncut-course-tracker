@@ -223,8 +223,13 @@ def _filter_course_metrics(
     course_type: str = "",
     status: str = "",
     dptcd: str = "",
+    class_name: str = "",
 ) -> list[dict[str, Any]]:
     q_norm = q.strip().lower()
+    cls_q = class_name.strip()
+    exact_cls = bool(cls_q) and any(
+        (x.get("class_name") or "").strip() == cls_q for x in items
+    )
     out: list[dict[str, Any]] = []
     for item in items:
         if division and item.get("division_name") != division:
@@ -235,6 +240,13 @@ def _filter_course_metrics(
             continue
         if dptcd and item.get("dptcd") != dptcd:
             continue
+        if cls_q:
+            item_cls = (item.get("class_name") or "").strip()
+            if exact_cls:
+                if item_cls != cls_q:
+                    continue
+            elif cls_q.lower() not in item_cls.lower():
+                continue
         if q_norm:
             haystack = " ".join(
                 [
@@ -280,13 +292,14 @@ def compute_overview(
     smt: str,
     division: str = "",
     course_type: str = "",
+    class_name: str = "",
 ) -> dict[str, Any]:
     """計算單學期的總覽 KPI、分佈直方圖、分類統計與快照趨勢。"""
     all_metrics, runs, snaps_by_code = build_semester_metrics(
         db_path, schyy=schyy, smt=smt
     )
     metrics = _filter_course_metrics(
-        all_metrics, division=division, course_type=course_type
+        all_metrics, division=division, course_type=course_type, class_name=class_name
     )
 
     total_courses = len(metrics)
@@ -423,6 +436,15 @@ def compute_overview(
     all_course_types = sorted(
         {m["course_type"] for m in all_metrics if m.get("course_type")}
     )
+    all_class_names = sorted(
+        {m["class_name"].strip() for m in all_metrics if (m.get("class_name") or "").strip()}
+    )
+    division_classes_set: dict[str, set[str]] = defaultdict(set)
+    for m in all_metrics:
+        dv = m.get("division_name") or ""
+        cn = (m.get("class_name") or "").strip()
+        if dv and cn:
+            division_classes_set[dv].add(cn)
 
     return {
         "schyy": schyy,
@@ -454,6 +476,8 @@ def compute_overview(
         "filter_options": {
             "divisions": all_divisions,
             "course_types": all_course_types,
+            "class_names": all_class_names,
+            "division_classes": {k: sorted(v) for k, v in division_classes_set.items()},
         },
     }
 
@@ -468,6 +492,7 @@ def query_courses(
     course_type: str = "",
     status: str = "",
     dptcd: str = "",
+    class_name: str = "",
     sort_by: str = "fill_rate",
     sort_dir: str = "desc",
     page: int = 1,
@@ -482,6 +507,7 @@ def query_courses(
         course_type=course_type,
         status=status,
         dptcd=dptcd,
+        class_name=class_name,
     )
 
     reverse = sort_dir.lower() != "asc"
@@ -730,18 +756,23 @@ def compute_drop_analysis(
     smt: str,
     subject: str = "",
     teacher: str = "",
+    class_name: str = "",
 ) -> dict[str, Any]:
-    """針對單一學期內課程，依科目與老師篩選並計算退選率與趨勢。"""
+    """針對單一學期內課程，依班級、科目與老師篩選並計算退選率與趨勢。"""
     metrics, runs, snaps_by_code = build_semester_metrics(
         db_path, schyy=schyy, smt=smt
     )
+    all_class_names = sorted(
+        {m["class_name"].strip() for m in metrics if (m.get("class_name") or "").strip()}
+    )
+    base_metrics = _filter_course_metrics(metrics, class_name=class_name)
 
     all_subjects_set: set[str] = set()
     all_teachers_set: set[str] = set()
     subj_to_teachers: dict[str, set[str]] = defaultdict(set)
     teacher_to_subjects: dict[str, set[str]] = defaultdict(set)
 
-    for m in metrics:
+    for m in base_metrics:
         subj = (m.get("title_zh") or "").strip()
         if subj:
             all_subjects_set.add(subj)
@@ -757,7 +788,7 @@ def compute_drop_analysis(
     exact_subj = subj_q in all_subjects_set
 
     filtered: list[dict[str, Any]] = []
-    for m in metrics:
+    for m in base_metrics:
         m_subj = (m.get("title_zh") or "").strip()
         m_teachers = _split_teachers(m.get("teacher", ""))
         if subj_q:
@@ -846,9 +877,11 @@ def compute_drop_analysis(
         "smt": smt,
         "selected_subject": subj_q,
         "selected_teacher": tch_q,
+        "selected_class_name": class_name.strip(),
         "options": {
             "subjects": sorted(all_subjects_set),
             "teachers": sorted(all_teachers_set),
+            "class_names": all_class_names,
             "subject_teachers": {k: sorted(v) for k, v in subj_to_teachers.items()},
             "teacher_subjects": {k: sorted(v) for k, v in teacher_to_subjects.items()},
         },
@@ -866,11 +899,12 @@ def compute_heatmap(
     smt: str,
     division: str = "",
     course_type: str = "",
+    class_name: str = "",
 ) -> dict[str, Any]:
     """建立 7 (星期一~日) x 14 (第1~14節) 的上課時段熱力矩陣。"""
     metrics, _, _ = build_semester_metrics(db_path, schyy=schyy, smt=smt)
     filtered = _filter_course_metrics(
-        metrics, division=division, course_type=course_type
+        metrics, division=division, course_type=course_type, class_name=class_name
     )
 
     grid_items: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
@@ -1212,11 +1246,17 @@ def export_courses_csv(
     division: str = "",
     course_type: str = "",
     status: str = "",
+    class_name: str = "",
 ) -> bytes:
     """匯出指定學期課程與計算指標為含 UTF-8 BOM 的 CSV 位元組。"""
     metrics, _, _ = build_semester_metrics(db_path, schyy=schyy, smt=smt)
     filtered = _filter_course_metrics(
-        metrics, q=q, division=division, course_type=course_type, status=status
+        metrics,
+        q=q,
+        division=division,
+        course_type=course_type,
+        status=status,
+        class_name=class_name,
     )
 
     headers = [
@@ -1313,11 +1353,17 @@ def export_courses_json(
     division: str = "",
     course_type: str = "",
     status: str = "",
+    class_name: str = "",
 ) -> dict[str, Any]:
     """匯出指定學期完整結構化 JSON 報表。"""
     metrics, runs, _ = build_semester_metrics(db_path, schyy=schyy, smt=smt)
     filtered = _filter_course_metrics(
-        metrics, q=q, division=division, course_type=course_type, status=status
+        metrics,
+        q=q,
+        division=division,
+        course_type=course_type,
+        status=status,
+        class_name=class_name,
     )
     return {
         "schyy": schyy,
