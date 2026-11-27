@@ -2,7 +2,7 @@
   const CLASS_FILTER_STORAGE_KEY = "ncut_class_filter_v1";
 
   function loadSavedClassFilter() {
-    const empty = { division: "", department: "", grade: "", section: "" };
+    const empty = { division: "", department: "", grade: "", section: "", includeCommon: false };
     try {
       const raw = window.localStorage.getItem(CLASS_FILTER_STORAGE_KEY);
       if (!raw) return empty;
@@ -12,6 +12,7 @@
         department: typeof parsed?.department === "string" ? parsed.department : "",
         grade: typeof parsed?.grade === "string" ? parsed.grade : "",
         section: typeof parsed?.section === "string" ? parsed.section : "",
+        includeCommon: Boolean(parsed?.includeCommon),
       };
     } catch (_) {
       return empty;
@@ -153,7 +154,16 @@
     "跨校選課",
   ];
   const GRADE_ORDER = ["一年級", "二年級", "三年級", "四年級", "五年級", "不分年級"];
-  const SECTION_ORDER = ["甲班", "乙班", "丙班", "丁班", "戊班", "選修", "合班", "不分班"];
+  const SECTION_ORDER = ["甲班", "乙班", "丙班", "丁班", "戊班", "合班", "不分班"];
+  const SPECIFIC_SECTIONS = new Set(["甲班", "乙班", "丙班", "丁班", "戊班", "合班"]);
+  const COMMON_DEPARTMENTS = new Set([
+    "通識教育中心",
+    "體育室",
+    "軍訓室（國防教育）",
+    "語言中心（全校共選）",
+    "全校共同 / 跨系選修",
+    "大一共同分級課程",
+  ]);
 
   function rankComparator(orderList) {
     const rank = new Map(orderList.map((v, i) => [v, i]));
@@ -195,7 +205,10 @@
         const gradeMap = deptMap.get(dept);
         hierarchy[dv][dept] = {};
         for (const g of Array.from(gradeMap.keys()).sort(gradeCmp)) {
-          hierarchy[dv][dept][g] = Array.from(gradeMap.get(g)).sort(secCmp);
+          const allSecs = Array.from(gradeMap.get(g));
+          const specific = allSecs.filter((s) => SPECIFIC_SECTIONS.has(s));
+          const visible = specific.length ? specific : allSecs;
+          hierarchy[dv][dept][g] = visible.sort(secCmp);
         }
       }
     }
@@ -204,7 +217,7 @@
 
   function filterCourseListJs(
     items,
-    { q = "", division = "", department = "", grade = "", section = "", courseType = "", status = "", className = "" }
+    { q = "", division = "", department = "", grade = "", section = "", includeCommon = false, courseType = "", status = "", className = "" }
   ) {
     const qNorm = q.trim().toLowerCase();
     const clsQ = className.trim();
@@ -214,11 +227,35 @@
     const exactCls = Boolean(clsQ) && items.some((c) => String(c.class_name || "").trim() === clsQ);
     return items.filter((c) => {
       if (division && c.division_name !== division) return false;
-      if (deptQ && c.department !== deptQ) return false;
-      if (gradeQ && !(Array.isArray(c.grades) && c.grades.includes(gradeQ))) return false;
-      if (sectionQ && !(Array.isArray(c.sections) && c.sections.includes(sectionQ))) return false;
       if (courseType && c.course_type !== courseType) return false;
       if (status && c.enrollment_status !== status) return false;
+
+      const itemDept = String(c.department || "");
+      const itemGrades = Array.isArray(c.grades) ? c.grades : [];
+      const itemSections = Array.isArray(c.sections) ? c.sections : [];
+      const isCommonItem = Boolean(c.is_common || COMMON_DEPARTMENTS.has(itemDept));
+      const matchedAsCommon = Boolean(
+        includeCommon && deptQ && !COMMON_DEPARTMENTS.has(deptQ) && isCommonItem
+      );
+
+      if (deptQ && itemDept !== deptQ && !matchedAsCommon) return false;
+
+      if (gradeQ) {
+        if (matchedAsCommon) {
+          if (!itemGrades.includes(gradeQ) && !itemGrades.includes("不分年級")) return false;
+        } else if (!itemGrades.includes(gradeQ)) {
+          return false;
+        }
+      }
+
+      if (sectionQ && !matchedAsCommon) {
+        if (SPECIFIC_SECTIONS.has(sectionQ)) {
+          if (!itemSections.includes(sectionQ) && !itemSections.includes("不分班")) return false;
+        } else if (!itemSections.includes(sectionQ)) {
+          return false;
+        }
+      }
+
       if (clsQ) {
         const itemCls = String(c.class_name || "").trim();
         if (exactCls) {
@@ -366,6 +403,8 @@
       return getStaticSemesters();
     }
 
+    const includeCommonParam = sp.get("include_common") === "1" || sp.get("include_common") === "true";
+
     if (p.endsWith("/api/analytics/overview")) {
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
       const all = bundle.courses || [];
@@ -374,6 +413,7 @@
         department: sp.get("department") || "",
         grade: sp.get("grade") || "",
         section: sp.get("section") || "",
+        includeCommon: includeCommonParam,
         courseType: sp.get("course_type") || "",
         className: sp.get("class_name") || "",
       });
@@ -481,6 +521,7 @@
         department: sp.get("department") || "",
         grade: sp.get("grade") || "",
         section: sp.get("section") || "",
+        includeCommon: includeCommonParam,
         courseType: sp.get("course_type") || "",
         status: sp.get("status") || "",
         className: sp.get("class_name") || "",
@@ -528,6 +569,7 @@
         department: sp.get("department") || "",
         grade: sp.get("grade") || "",
         section: sp.get("section") || "",
+        includeCommon: includeCommonParam,
         className: sp.get("class_name") || "",
       });
       const options = buildOptionsFromCoursesJs(baseAll);
@@ -613,6 +655,7 @@
         department: sp.get("department") || "",
         grade: sp.get("grade") || "",
         section: sp.get("section") || "",
+        includeCommon: includeCommonParam,
         className: sp.get("class_name") || "",
       });
       const days = ["一", "二", "三", "四", "五", "六", "日"];
@@ -824,10 +867,10 @@
   }
 
   const CASCADE_GROUPS = {
-    ov: { divId: "ovDivisionFilter", deptId: "ovDeptFilter", gradeId: "ovGradeFilter", secId: "ovSectionFilter" },
-    course: { divId: "courseDivisionFilter", deptId: "courseDeptFilter", gradeId: "courseGradeFilter", secId: "courseSectionFilter" },
-    drop: { divId: "dropDivisionFilter", deptId: "dropDeptFilter", gradeId: "dropGradeFilter", secId: "dropSectionFilter" },
-    hm: { divId: "hmDivisionFilter", deptId: "hmDeptFilter", gradeId: "hmGradeFilter", secId: "hmSectionFilter" },
+    ov: { divId: "ovDivisionFilter", deptId: "ovDeptFilter", gradeId: "ovGradeFilter", secId: "ovSectionFilter", commonId: "ovIncludeCommon" },
+    course: { divId: "courseDivisionFilter", deptId: "courseDeptFilter", gradeId: "courseGradeFilter", secId: "courseSectionFilter", commonId: "courseIncludeCommon" },
+    drop: { divId: "dropDivisionFilter", deptId: "dropDeptFilter", gradeId: "dropGradeFilter", secId: "dropSectionFilter", commonId: "dropIncludeCommon" },
+    hm: { divId: "hmDivisionFilter", deptId: "hmDeptFilter", gradeId: "hmGradeFilter", secId: "hmSectionFilter", commonId: "hmIncludeCommon" },
   };
 
   function syncCascadeGroup(groupIds, filterOpts, overrideVals = null) {
@@ -835,7 +878,18 @@
     const deptEl = $(groupIds.deptId);
     const gradeEl = $(groupIds.gradeId);
     const secEl = $(groupIds.secId);
-    if (!divEl || !deptEl || !gradeEl || !secEl || !filterOpts) return { division: "", department: "", grade: "", section: "" };
+    const commonEl = $(groupIds.commonId);
+    const wantCommon = Boolean(overrideVals ? overrideVals.includeCommon : commonEl?.checked);
+    if (!divEl || !deptEl || !gradeEl || !secEl || !filterOpts) {
+      return { division: "", department: "", grade: "", section: "", includeCommon: wantCommon };
+    }
+
+    const syncCommonToggle = (deptVal) => {
+      if (!commonEl) return;
+      const canToggle = Boolean(deptVal) && !COMMON_DEPARTMENTS.has(deptVal);
+      commonEl.disabled = !canToggle;
+      commonEl.checked = wantCommon;
+    };
 
     const divisions = filterOpts.divisions || [];
     const hierarchy = filterOpts.hierarchy || {};
@@ -856,7 +910,8 @@
       secEl.innerHTML = `<option value="">請先選年級</option>`;
       secEl.value = "";
       secEl.disabled = true;
-      return { division: "", department: "", grade: "", section: "" };
+      syncCommonToggle("");
+      return { division: "", department: "", grade: "", section: "", includeCommon: wantCommon };
     }
 
     const deptMap = hierarchy[activeDiv] || {};
@@ -867,6 +922,7 @@
       depts.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("");
     const activeDept = depts.includes(wantDept) ? wantDept : "";
     deptEl.value = activeDept;
+    syncCommonToggle(activeDept);
 
     if (!activeDept) {
       gradeEl.innerHTML = `<option value="">請先選科別</option>`;
@@ -875,7 +931,7 @@
       secEl.innerHTML = `<option value="">請先選年級</option>`;
       secEl.value = "";
       secEl.disabled = true;
-      return { division: activeDiv, department: "", grade: "", section: "" };
+      return { division: activeDiv, department: "", grade: "", section: "", includeCommon: wantCommon };
     }
 
     const gradeMap = deptMap[activeDept] || {};
@@ -891,7 +947,7 @@
       secEl.innerHTML = `<option value="">請先選年級</option>`;
       secEl.value = "";
       secEl.disabled = true;
-      return { division: activeDiv, department: activeDept, grade: "", section: "" };
+      return { division: activeDiv, department: activeDept, grade: "", section: "", includeCommon: wantCommon };
     }
 
     const secs = gradeMap[activeGrade] || [];
@@ -902,7 +958,7 @@
     const activeSec = secs.includes(wantSec) ? wantSec : "";
     secEl.value = activeSec;
 
-    return { division: activeDiv, department: activeDept, grade: activeGrade, section: activeSec };
+    return { division: activeDiv, department: activeDept, grade: activeGrade, section: activeSec, includeCommon: wantCommon };
   }
 
   function syncAllCascadeGroups(filterOpts) {
@@ -922,6 +978,7 @@
       department: $(grp.deptId)?.value || "",
       grade: $(grp.gradeId)?.value || "",
       section: $(grp.secId)?.value || "",
+      includeCommon: Boolean($(grp.commonId)?.checked),
     };
     if (changedKey === "divId") {
       next.department = "";
@@ -986,6 +1043,7 @@
       department: cf.department,
       grade: cf.grade,
       section: cf.section,
+      include_common: cf.includeCommon ? "1" : "0",
       course_type: $("ovCourseTypeFilter").value,
     });
     const data = await apiFetch(`/api/analytics/overview?${params.toString()}`);
@@ -1128,6 +1186,7 @@
       department: cf.department,
       grade: cf.grade,
       section: cf.section,
+      include_common: cf.includeCommon ? "1" : "0",
       course_type: $("courseTypeFilter").value,
       status: $("courseStatusFilter").value,
       sort_by: sortBy,
@@ -1290,6 +1349,7 @@
       department: cf.department,
       grade: cf.grade,
       section: cf.section,
+      include_common: cf.includeCommon ? "1" : "0",
     });
     const data = await apiFetch(`/api/analytics/drops?${params.toString()}`);
     const opts = data.options || {};
@@ -1304,6 +1364,9 @@
       synced.department || null,
       synced.grade || null,
       synced.section || null,
+      synced.includeCommon && synced.department && !COMMON_DEPARTMENTS.has(synced.department)
+        ? "含通識／全校共選"
+        : null,
       state.dropSubject ? `科目：${state.dropSubject}` : "全部科目",
       state.dropTeacher ? `老師：${state.dropTeacher}` : "全部老師",
     ]
@@ -1472,6 +1535,7 @@
       department: cf.department,
       grade: cf.grade,
       section: cf.section,
+      include_common: cf.includeCommon ? "1" : "0",
     });
     const data = await apiFetch(`/api/analytics/heatmap?${params.toString()}`);
     const metric = $("heatmapMetricSelect").value;
@@ -1876,7 +1940,7 @@
       }
     });
 
-    for (const key of ["divId", "deptId", "gradeId", "secId"]) {
+    for (const key of ["divId", "deptId", "gradeId", "secId", "commonId"]) {
       $(CASCADE_GROUPS.ov[key]).addEventListener("change", () => {
         applyCascadeChange(CASCADE_GROUPS.ov, key);
         loadOverview().catch((e) => showToast(e.message, true));
@@ -1894,7 +1958,7 @@
         loadCourses().catch((e) => showToast(e.message, true));
       }, 220);
     });
-    for (const key of ["divId", "deptId", "gradeId", "secId"]) {
+    for (const key of ["divId", "deptId", "gradeId", "secId", "commonId"]) {
       $(CASCADE_GROUPS.course[key]).addEventListener("change", () => {
         applyCascadeChange(CASCADE_GROUPS.course, key);
         loadCourses().catch((e) => showToast(e.message, true));
@@ -1924,7 +1988,7 @@
       });
     }
 
-    for (const key of ["divId", "deptId", "gradeId", "secId"]) {
+    for (const key of ["divId", "deptId", "gradeId", "secId", "commonId"]) {
       $(CASCADE_GROUPS.drop[key]).addEventListener("change", () => {
         applyCascadeChange(CASCADE_GROUPS.drop, key);
         loadDropAnalysis().catch((err) => showToast(err.message, true));
@@ -1942,7 +2006,7 @@
     $("btnDropReset").addEventListener("click", () => {
       state.dropSubject = "";
       state.dropTeacher = "";
-      state.classFilter = { division: "", department: "", grade: "", section: "" };
+      state.classFilter = { division: "", department: "", grade: "", section: "", includeCommon: false };
       saveClassFilter(state.classFilter);
       const opts = state.filterOptions || state.dropOptions;
       if (opts) syncAllCascadeGroups(opts);
@@ -1980,7 +2044,7 @@
     $("heatmapMetricSelect").addEventListener("change", () =>
       loadHeatmap().catch((e) => showToast(e.message, true))
     );
-    for (const key of ["divId", "deptId", "gradeId", "secId"]) {
+    for (const key of ["divId", "deptId", "gradeId", "secId", "commonId"]) {
       $(CASCADE_GROUPS.hm[key]).addEventListener("change", () => {
         applyCascadeChange(CASCADE_GROUPS.hm, key);
         loadHeatmap().catch((e) => showToast(e.message, true));

@@ -67,6 +67,7 @@ def test_build_static_site_and_checkpoint(tmp_path: Path) -> None:
     assert "department" in bundle["courses"][0]
     assert "grades" in bundle["courses"][0]
     assert "sections" in bundle["courses"][0]
+    assert "is_common" in bundle["courses"][0]
     assert len(bundle["histories"]["1310"]) == 1
 
     csv_bytes = (out_dir / "data" / "115-1" / "courses.csv").read_bytes()

@@ -276,7 +276,7 @@ def test_parse_class_hierarchy_real_ncut_cases() -> None:
     assert parse_class_hierarchy("四技日間部", "四訊二三四選") == (
         "資訊工程系",
         ["二年級", "三年級", "四年級"],
-        ["選修"],
+        ["不分班"],
     )
     assert parse_class_hierarchy("四技日間部", "四訊二乙") == (
         "資訊工程系",
@@ -287,7 +287,7 @@ def test_parse_class_hierarchy_real_ncut_cases() -> None:
     assert parse_class_hierarchy("四技日間部", "四冷三選(跨領域)") == (
         "冷凍空調與能源系",
         ["三年級"],
-        ["選修"],
+        ["不分班"],
     )
     assert parse_class_hierarchy("產業四技", "產攜冷三甲乙") == (
         "冷凍空調與能源系",
@@ -349,8 +349,20 @@ def test_class_name_filtering_across_endpoints(tmp_path: Path) -> None:
             },
             {
                 "code": "2002",
-                "title_zh": "物件導向程式設計",
-                "raw_title": "物件導向程式設計(四技日間部)",
+                "title_zh": "資料結構",
+                "raw_title": "資料結構(四技日間部)",
+                "division_name": "四技日間部",
+                "class_name": "四訊二乙",
+                "cap": 55,
+                "registered": 50,
+                "teacher": "李老師",
+                "course_type": "必修",
+                "schedule_raw": "一 05-06",
+            },
+            {
+                "code": "2003",
+                "title_zh": "資料庫系統與實習",
+                "raw_title": "資料庫系統與實習(四技日間部)",
                 "division_name": "四技日間部",
                 "class_name": "四訊二三四選",
                 "cap": 50,
@@ -360,7 +372,31 @@ def test_class_name_filtering_across_endpoints(tmp_path: Path) -> None:
                 "schedule_raw": "三 03-04",
             },
             {
-                "code": "2003",
+                "code": "2004",
+                "title_zh": "人文通識講座",
+                "raw_title": "人文通識講座(四技日間部)",
+                "division_name": "四技日間部",
+                "class_name": "四技通識必修",
+                "cap": 60,
+                "registered": 58,
+                "teacher": "趙老師",
+                "course_type": "必修",
+                "schedule_raw": "四 03-04",
+            },
+            {
+                "code": "2005",
+                "title_zh": "大一英文（一）",
+                "raw_title": "大一英文（一）(四技日間部)",
+                "division_name": "四技日間部",
+                "class_name": "EA1",
+                "cap": 50,
+                "registered": 48,
+                "teacher": "錢老師",
+                "course_type": "必修",
+                "schedule_raw": "五 01-02",
+            },
+            {
+                "code": "2006",
                 "title_zh": "微處理機",
                 "raw_title": "微處理機(四技進修部)",
                 "division_name": "四技進修部",
@@ -373,47 +409,58 @@ def test_class_name_filtering_across_endpoints(tmp_path: Path) -> None:
             },
         ],
     )
-    finish_scrape_run(db_path, rid, status="completed", total_pages=1, completed_pages=1, courses_count=3)
+    finish_scrape_run(db_path, rid, status="completed", total_pages=1, completed_pages=1, courses_count=6)
 
     ov_all = compute_overview(db_path, schyy="115", smt="1")
-    assert ov_all["filter_options"]["hierarchy"] == {
-        "四技日間部": {
-            "電子工程系": {"二年級": ["甲班"]},
-            "資訊工程系": {
-                "二年級": ["選修"],
-                "三年級": ["選修"],
-                "四年級": ["選修"],
-            },
-        },
-        "四技進修部": {
-            "電子工程系": {"三年級": ["甲班"]},
-        },
+    assert ov_all["filter_options"]["hierarchy"]["四技日間部"]["電子工程系"] == {"二年級": ["甲班"]}
+    # 有具體乙班時，下拉選單隱藏「不分班」，只顯示具體班級且不出現重複的「選修」
+    assert ov_all["filter_options"]["hierarchy"]["四技日間部"]["資訊工程系"] == {
+        "二年級": ["乙班"],
+        "三年級": ["不分班"],
+        "四年級": ["不分班"],
     }
 
-    # 四層篩選：學制 + 科別 + 年級 + 班級
+    # 選具體班級「乙班」時，自動包含系上不分班選修「四訊二三四選」(共 2 門)
     ov_cascade = compute_overview(
         db_path,
         schyy="115",
         smt="1",
         division="四技日間部",
         department="資訊工程系",
-        grade="三年級",
-        section="選修",
+        grade="二年級",
+        section="乙班",
     )
-    assert ov_cascade["kpis"]["total_courses"] == 1
-    assert ov_cascade["kpis"]["total_registered"] == 40
+    assert ov_cascade["kpis"]["total_courses"] == 2
+    assert ov_cascade["kpis"]["total_registered"] == 90
 
-    q_cascade = query_courses(
+    # 搭配修別="選修" 可查到四訊二三四選，而非 0 門
+    q_elective = query_courses(
         db_path,
         schyy="115",
         smt="1",
         division="四技日間部",
         department="資訊工程系",
         grade="二年級",
-        section="選修",
+        section="乙班",
+        course_type="選修",
     )
-    assert q_cascade["total"] == 1
-    assert q_cascade["items"][0]["code"] == "2002"
+    assert q_elective["total"] == 1
+    assert q_elective["items"][0]["code"] == "2003"
+
+    # 開啟 include_common=True：一併納入同 division 的「四技通識必修」(不分年級)，不混入一年級專屬 EA1
+    q_with_common = query_courses(
+        db_path,
+        schyy="115",
+        smt="1",
+        division="四技日間部",
+        department="資訊工程系",
+        grade="二年級",
+        section="乙班",
+        include_common=True,
+    )
+    assert [item["code"] for item in q_with_common["items"]] == ["2004", "2002", "2003"] or {
+        item["code"] for item in q_with_common["items"]
+    } == {"2002", "2003", "2004"}
 
     drops_cls = compute_drop_analysis(
         db_path,

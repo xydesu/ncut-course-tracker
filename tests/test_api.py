@@ -71,6 +71,10 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
             '<select id="hmDeptFilter"',
             '<select id="hmGradeFilter"',
             '<select id="hmSectionFilter"',
+            'id="ovIncludeCommon"',
+            'id="courseIncludeCommon"',
+            'id="dropIncludeCommon"',
+            'id="hmIncludeCommon"',
         ):
             assert cid in r_index.text
         for old_id in ("ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter", "<datalist"):
@@ -101,7 +105,8 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
                 "division": "四技日間部",
                 "department": "電子工程系",
                 "grade": "三年級",
-                "section": "選修",
+                "section": "乙班",
+                "include_common": "true",
             },
         )
         assert r_ov.status_code == 200
@@ -117,7 +122,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
                 "division": "四技日間部",
                 "department": "電子工程系",
                 "grade": "四年級",
-                "section": "選修",
+                "section": "甲班",
             },
         )
         assert r_list.status_code == 200
@@ -143,7 +148,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
                 "division": "四技日間部",
                 "department": "電子工程系",
                 "grade": "三年級",
-                "section": "選修",
+                "section": "不分班",
                 "subject": "雲端科技應用",
                 "teacher": "朱漢興",
             },
@@ -171,7 +176,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
                 "division": "四技日間部",
                 "department": "電子工程系",
                 "grade": "三年級",
-                "section": "選修",
+                "section": "不分班",
             },
         )
         assert r_hm.status_code == 200

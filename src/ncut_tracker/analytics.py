@@ -19,7 +19,16 @@ WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"]
 MAX_PERIOD = 14
 
 GRADE_ORDER = ["一年級", "二年級", "三年級", "四年級", "五年級", "不分年級"]
-SECTION_ORDER = ["甲班", "乙班", "丙班", "丁班", "戊班", "選修", "合班", "不分班"]
+SECTION_ORDER = ["甲班", "乙班", "丙班", "丁班", "戊班", "合班", "不分班"]
+SPECIFIC_SECTIONS = {"甲班", "乙班", "丙班", "丁班", "戊班", "合班"}
+COMMON_DEPARTMENTS = {
+    "通識教育中心",
+    "體育室",
+    "軍訓室（國防教育）",
+    "語言中心（全校共選）",
+    "全校共同 / 跨系選修",
+    "大一共同分級課程",
+}
 DIVISION_ORDER = [
     "四技日間部",
     "四技進修部",
@@ -139,7 +148,7 @@ def parse_class_hierarchy(
     if m_prod:
         return dept, [_CN_TO_GRADE.get(m_prod.group(1), "不分年級")], ["不分班"]
     if re.search(r"國防|軍訓|語言全校共選|華語全校共選", cls):
-        return dept, ["不分年級"], ["選修"]
+        return dept, ["不分年級"], ["不分班"]
     if cls.startswith("專修部-") or cls.startswith("海清-"):
         secs = [sec_name for ch, sec_name in _SEC_CHARS.items() if f"_{ch}" in cls]
         return dept, ["不分年級"], secs or ["不分班"]
@@ -148,7 +157,7 @@ def parse_class_hierarchy(
     if "特殊班大二" in cls:
         return dept, ["二年級"], ["不分班"]
     if "大三、大四選" in cls or "大三大四選" in cls:
-        return dept, ["三年級", "四年級"], ["選修"]
+        return dept, ["三年級", "四年級"], ["不分班"]
     if cls == "海青四甲、產攜四甲":
         return dept, ["四年級"], ["甲班"]
 
@@ -179,8 +188,6 @@ def parse_class_hierarchy(
         for ch, sec_name in _SEC_CHARS.items():
             if ch in tail:
                 sections_set.add(sec_name)
-        if "選" in tail or "選修" in cls or "跨域" in tail:
-            sections_set.add("選修")
 
     grades = sorted(grades_set, key=GRADE_ORDER.index) if grades_set else ["不分年級"]
     sections = sorted(sections_set, key=SECTION_ORDER.index) if sections_set else ["不分班"]
@@ -216,10 +223,13 @@ def build_class_hierarchy_options(items: list[dict[str, Any]]) -> dict[str, Any]
         hierarchy[dv] = {}
         for dept in sorted(dept_map.keys()):
             g_map = dept_map[dept]
-            hierarchy[dv][dept] = {
-                g: sorted(g_map[g], key=lambda s: (sec_rank.get(s, 999), s))
-                for g in sorted(g_map.keys(), key=lambda g: (grade_rank.get(g, 999), g))
-            }
+            grade_out: dict[str, list[str]] = {}
+            for g in sorted(g_map.keys(), key=lambda g: (grade_rank.get(g, 999), g)):
+                sec_set = g_map[g]
+                specific = [s for s in sec_set if s in SPECIFIC_SECTIONS]
+                visible = specific if specific else list(sec_set)
+                grade_out[g] = sorted(visible, key=lambda s: (sec_rank.get(s, 999), s))
+            hierarchy[dv][dept] = grade_out
 
     return {"divisions": divisions, "hierarchy": hierarchy}
 
@@ -401,6 +411,7 @@ def compute_course_metrics(
         "department": department,
         "grades": grades,
         "sections": sections,
+        "is_common": department in COMMON_DEPARTMENTS,
         "schedule_raw": course.get("schedule_raw", ""),
         "note": course.get("note", ""),
         "divis_code": course.get("divis_code", ""),
@@ -437,6 +448,7 @@ def _filter_course_metrics(
     department: str = "",
     grade: str = "",
     section: str = "",
+    include_common: bool = False,
     course_type: str = "",
     status: str = "",
     dptcd: str = "",
@@ -454,18 +466,40 @@ def _filter_course_metrics(
     for item in items:
         if division and item.get("division_name") != division:
             continue
-        if dept_q and item.get("department") != dept_q:
-            continue
-        if grade_q and grade_q not in (item.get("grades") or []):
-            continue
-        if section_q and section_q not in (item.get("sections") or []):
-            continue
         if course_type and item.get("course_type") != course_type:
             continue
         if status and item.get("enrollment_status") != status:
             continue
         if dptcd and item.get("dptcd") != dptcd:
             continue
+
+        item_dept = item.get("department") or ""
+        item_grades = item.get("grades") or []
+        item_sections = item.get("sections") or []
+        is_common_item = bool(item.get("is_common") or item_dept in COMMON_DEPARTMENTS)
+        matched_as_common = bool(
+            include_common
+            and dept_q
+            and dept_q not in COMMON_DEPARTMENTS
+            and is_common_item
+        )
+
+        if dept_q and item_dept != dept_q and not matched_as_common:
+            continue
+
+        if grade_q:
+            if matched_as_common:
+                if grade_q not in item_grades and "不分年級" not in item_grades:
+                    continue
+            elif grade_q not in item_grades:
+                continue
+
+        if section_q and not matched_as_common:
+            if section_q in SPECIFIC_SECTIONS:
+                if section_q not in item_sections and "不分班" not in item_sections:
+                    continue
+            elif section_q not in item_sections:
+                continue
         if cls_q:
             item_cls = (item.get("class_name") or "").strip()
             if exact_cls:
@@ -521,6 +555,7 @@ def compute_overview(
     department: str = "",
     grade: str = "",
     section: str = "",
+    include_common: bool = False,
     course_type: str = "",
     class_name: str = "",
 ) -> dict[str, Any]:
@@ -534,6 +569,7 @@ def compute_overview(
         department=department,
         grade=grade,
         section=section,
+        include_common=include_common,
         course_type=course_type,
         class_name=class_name,
     )
@@ -727,6 +763,7 @@ def query_courses(
     department: str = "",
     grade: str = "",
     section: str = "",
+    include_common: bool = False,
     course_type: str = "",
     status: str = "",
     dptcd: str = "",
@@ -745,6 +782,7 @@ def query_courses(
         department=department,
         grade=grade,
         section=section,
+        include_common=include_common,
         course_type=course_type,
         status=status,
         dptcd=dptcd,
@@ -1001,6 +1039,7 @@ def compute_drop_analysis(
     department: str = "",
     grade: str = "",
     section: str = "",
+    include_common: bool = False,
     class_name: str = "",
 ) -> dict[str, Any]:
     """針對單一學期內課程，依學制、科別、年級、班級、科目與老師篩選並計算退選率與趨勢。"""
@@ -1024,6 +1063,7 @@ def compute_drop_analysis(
         department=department,
         grade=grade,
         section=section,
+        include_common=include_common,
         class_name=class_name,
     )
 
@@ -1141,6 +1181,7 @@ def compute_drop_analysis(
         "selected_department": department.strip(),
         "selected_grade": grade.strip(),
         "selected_section": section.strip(),
+        "selected_include_common": bool(include_common),
         "selected_class_name": class_name.strip(),
         "options": {
             "subjects": sorted(all_subjects_set),
@@ -1168,6 +1209,7 @@ def compute_heatmap(
     department: str = "",
     grade: str = "",
     section: str = "",
+    include_common: bool = False,
     course_type: str = "",
     class_name: str = "",
 ) -> dict[str, Any]:
@@ -1179,6 +1221,7 @@ def compute_heatmap(
         department=department,
         grade=grade,
         section=section,
+        include_common=include_common,
         course_type=course_type,
         class_name=class_name,
     )
@@ -1523,6 +1566,7 @@ def export_courses_csv(
     department: str = "",
     grade: str = "",
     section: str = "",
+    include_common: bool = False,
     course_type: str = "",
     status: str = "",
     class_name: str = "",
@@ -1536,6 +1580,7 @@ def export_courses_csv(
         department=department,
         grade=grade,
         section=section,
+        include_common=include_common,
         course_type=course_type,
         status=status,
         class_name=class_name,
@@ -1636,6 +1681,7 @@ def export_courses_json(
     department: str = "",
     grade: str = "",
     section: str = "",
+    include_common: bool = False,
     course_type: str = "",
     status: str = "",
     class_name: str = "",
@@ -1649,6 +1695,7 @@ def export_courses_json(
         department=department,
         grade=grade,
         section=section,
+        include_common=include_common,
         course_type=course_type,
         status=status,
         class_name=class_name,

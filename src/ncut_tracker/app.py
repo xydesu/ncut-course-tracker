@@ -129,6 +129,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         department: str = Query(default=""),
         grade: str = Query(default=""),
         section: str = Query(default=""),
+        include_common: bool = Query(default=False),
         course_type: str = Query(default=""),
         class_name: str = Query(default=""),
     ) -> dict[str, Any]:
@@ -140,6 +141,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             department=department,
             grade=grade,
             section=section,
+            include_common=include_common,
             course_type=course_type,
             class_name=class_name,
         )
@@ -153,6 +155,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         department: str = Query(default=""),
         grade: str = Query(default=""),
         section: str = Query(default=""),
+        include_common: bool = Query(default=False),
         course_type: str = Query(default=""),
         status: str = Query(default=""),
         dptcd: str = Query(default=""),
@@ -171,6 +174,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             department=department,
             grade=grade,
             section=section,
+            include_common=include_common,
             course_type=course_type,
             status=status,
             dptcd=dptcd,
@@ -206,6 +210,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         department: str = Query(default=""),
         grade: str = Query(default=""),
         section: str = Query(default=""),
+        include_common: bool = Query(default=False),
         class_name: str = Query(default=""),
     ) -> dict[str, Any]:
         return compute_drop_analysis(
@@ -218,6 +223,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             department=department,
             grade=grade,
             section=section,
+            include_common=include_common,
             class_name=class_name,
         )
 
@@ -229,6 +235,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         department: str = Query(default=""),
         grade: str = Query(default=""),
         section: str = Query(default=""),
+        include_common: bool = Query(default=False),
         course_type: str = Query(default=""),
         class_name: str = Query(default=""),
     ) -> dict[str, Any]:
@@ -240,6 +247,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             department=department,
             grade=grade,
             section=section,
+            include_common=include_common,
             course_type=course_type,
             class_name=class_name,
         )
@@ -288,6 +296,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         department: str = Query(default=""),
         grade: str = Query(default=""),
         section: str = Query(default=""),
+        include_common: bool = Query(default=False),
         course_type: str = Query(default=""),
         status: str = Query(default=""),
         class_name: str = Query(default=""),
@@ -301,6 +310,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             department=department,
             grade=grade,
             section=section,
+            include_common=include_common,
             course_type=course_type,
             status=status,
             class_name=class_name,
@@ -321,6 +331,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         department: str = Query(default=""),
         grade: str = Query(default=""),
         section: str = Query(default=""),
+        include_common: bool = Query(default=False),
         course_type: str = Query(default=""),
         status: str = Query(default=""),
         class_name: str = Query(default=""),
@@ -334,6 +345,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             department=department,
             grade=grade,
             section=section,
+            include_common=include_common,
             course_type=course_type,
             status=status,
             class_name=class_name,
