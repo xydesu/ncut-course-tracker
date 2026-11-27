@@ -56,6 +56,8 @@ def test_build_static_site_and_checkpoint(tmp_path: Path) -> None:
     assert (out_dir / ".nojekyll").exists()
     html = (out_dir / "index.html").read_text(encoding="utf-8")
     assert '<meta name="ncut-data-mode" content="static" />' in html
+    assert "./static/app.js?v=" in html
+    assert "./static/styles.css?v=" in html
     assert (out_dir / "static" / "app.js").exists()
     assert (out_dir / "static" / "styles.css").exists()
 

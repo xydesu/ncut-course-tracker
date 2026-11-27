@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -43,15 +44,29 @@ def build_static_site(
     out_path.mkdir(parents=True, exist_ok=True)
     (out_path / ".nojekyll").write_text("", encoding="utf-8")
 
-    # 複製靜態資源並注入 static 資料模式標記
+    # 複製靜態資源並注入 static 資料模式標記與內容雜湊版本號防止瀏覽器快取
     static_out = out_path / "static"
     static_out.mkdir(parents=True, exist_ok=True)
+    asset_hashes: dict[str, str] = {}
     for asset in ("styles.css", "app.js"):
         src_asset = STATIC_DIR / asset
         if src_asset.exists():
             shutil.copy2(src_asset, static_out / asset)
+            asset_hashes[asset] = hashlib.sha256(src_asset.read_bytes()).hexdigest()[:8]
 
     index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    if "styles.css" in asset_hashes:
+        index_html = index_html.replace(
+            "./static/styles.css",
+            f"./static/styles.css?v={asset_hashes['styles.css']}",
+            1,
+        )
+    if "app.js" in asset_hashes:
+        index_html = index_html.replace(
+            "./static/app.js",
+            f"./static/app.js?v={asset_hashes['app.js']}",
+            1,
+        )
     meta_tag = '  <meta name="ncut-data-mode" content="static" />\n</head>'
     if "</head>" in index_html:
         index_html = index_html.replace("</head>", meta_tag, 1)

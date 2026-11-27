@@ -119,7 +119,7 @@
 
   async function getStaticSemesters() {
     if (!staticCache.semesters) {
-      staticCache.semesters = await fetchJsonDirect("./data/semesters.json");
+      staticCache.semesters = await fetchJsonDirect("./data/semesters.json", { cache: "no-cache" });
     }
     return staticCache.semesters;
   }
@@ -127,7 +127,10 @@
   async function getStaticBundle(schyy, smt) {
     const key = `${schyy}-${smt}`;
     if (!staticCache.bundles.has(key)) {
-      staticCache.bundles.set(key, await fetchJsonDirect(`./data/${key}/bundle.json`));
+      staticCache.bundles.set(
+        key,
+        await fetchJsonDirect(`./data/${key}/bundle.json`, { cache: "no-cache" })
+      );
     }
     return staticCache.bundles.get(key);
   }

@@ -321,6 +321,26 @@ def test_parse_class_hierarchy_real_ncut_cases() -> None:
         ["不分年級"],
         ["不分班"],
     )
+    assert parse_class_hierarchy(
+        "四技日間部",
+        "教育部AI聯盟(TAICA)",
+        "(3130)電子工程系 Department of Electronic Engineering",
+        code="TA31",
+    ) == (
+        "全校共同 / 跨系選修",
+        ["不分年級"],
+        ["不分班"],
+    )
+    assert parse_class_hierarchy(
+        "四技日間部",
+        "",
+        "(3130)電子工程系 Department of Electronic Engineering",
+        code="W190",
+    ) == (
+        "全校共同 / 跨系選修",
+        ["不分年級"],
+        ["不分班"],
+    )
 
 
 def test_class_name_filtering_across_endpoints(tmp_path: Path) -> None:

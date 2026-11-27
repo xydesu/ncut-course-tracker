@@ -66,6 +66,7 @@ _SEC_CHARS = {
 
 _DEPT_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^合班\("), "跨班合班課程"),
+    (re.compile(r"教育部AI聯盟|TAICA", re.I), "全校共同 / 跨系選修"),
     (re.compile(r"^(?:EA|EB|EC|ED|MA|MB|MC|MD)\d+$", re.I), "大一共同分級課程"),
     (re.compile(r"通識|^跨領域|明秀書院"), "通識教育中心"),
     (re.compile(r"體育|大三、大四選|大三大四選|特殊班大"), "體育室"),
@@ -117,11 +118,14 @@ def parse_class_hierarchy(
     division_name: str,
     class_name: str,
     dpt_name: str = "",
+    code: str = "",
 ) -> tuple[str, list[str], list[str]]:
     """將原始開課班級與系所字串解析為正規化 (科別, 年級清單, 班級清單)。"""
     cls = (class_name or "").strip()
     _ = (division_name or "").strip()
     if not cls:
+        if code.strip().upper().startswith(("W", "TA")):
+            return "全校共同 / 跨系選修", ["不分年級"], ["不分班"]
         dept = _clean_dpt_name(dpt_name) or "全校共同 / 跨系選修"
         return dept, ["不分年級"], ["不分班"]
 
@@ -387,6 +391,7 @@ def compute_course_metrics(
         course.get("division_name", ""),
         course.get("class_name", ""),
         course.get("dpt_name", ""),
+        code=course.get("code", ""),
     )
 
     return {
