@@ -1,16 +1,38 @@
 (() => {
+  const CLASS_FILTER_STORAGE_KEY = "ncut_class_filter_v1";
+
+  function loadSavedClassFilter() {
+    const empty = { division: "", department: "", grade: "", section: "" };
+    try {
+      const raw = window.localStorage.getItem(CLASS_FILTER_STORAGE_KEY);
+      if (!raw) return empty;
+      const parsed = JSON.parse(raw);
+      return {
+        division: typeof parsed?.division === "string" ? parsed.division : "",
+        department: typeof parsed?.department === "string" ? parsed.department : "",
+        grade: typeof parsed?.grade === "string" ? parsed.grade : "",
+        section: typeof parsed?.section === "string" ? parsed.section : "",
+      };
+    } catch (_) {
+      return empty;
+    }
+  }
+
+  function saveClassFilter(val) {
+    try {
+      window.localStorage.setItem(CLASS_FILTER_STORAGE_KEY, JSON.stringify(val));
+    } catch (_) {}
+  }
+
   const state = {
     semesters: [],
     currentSchyy: "115",
     currentSmt: "1",
     activeTab: "overview",
     coursePage: 1,
+    classFilter: loadSavedClassFilter(),
     dropSubject: "",
     dropTeacher: "",
-    dropDivision: "",
-    dropDepartment: "",
-    dropGrade: "",
-    dropSection: "",
     dropOptions: null,
     filterOptions: null,
     compareBase: "",
@@ -883,6 +905,43 @@
     return { division: activeDiv, department: activeDept, grade: activeGrade, section: activeSec };
   }
 
+  function syncAllCascadeGroups(filterOpts) {
+    if (!filterOpts) return state.classFilter;
+    let normalized = { ...state.classFilter };
+    for (const grp of Object.values(CASCADE_GROUPS)) {
+      normalized = syncCascadeGroup(grp, filterOpts, normalized);
+    }
+    state.classFilter = normalized;
+    saveClassFilter(state.classFilter);
+    return normalized;
+  }
+
+  function applyCascadeChange(grp, changedKey) {
+    const next = {
+      division: $(grp.divId)?.value || "",
+      department: $(grp.deptId)?.value || "",
+      grade: $(grp.gradeId)?.value || "",
+      section: $(grp.secId)?.value || "",
+    };
+    if (changedKey === "divId") {
+      next.department = "";
+      next.grade = "";
+      next.section = "";
+    } else if (changedKey === "deptId") {
+      next.grade = "";
+      next.section = "";
+    } else if (changedKey === "gradeId") {
+      next.section = "";
+    }
+    state.classFilter = next;
+    saveClassFilter(next);
+    state.coursePage = 1;
+    const opts = state.filterOptions || state.dropOptions;
+    if (opts) {
+      syncAllCascadeGroups(opts);
+    }
+  }
+
   function syncFilterDropdowns(filterOpts) {
     state.filterOptions = filterOpts;
     const courseTypes = filterOpts?.course_types || [];
@@ -893,9 +952,7 @@
         courseTypes.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
       if (courseTypes.includes(prev)) el.value = prev;
     }
-    syncCascadeGroup(CASCADE_GROUPS.ov, filterOpts);
-    syncCascadeGroup(CASCADE_GROUPS.course, filterOpts);
-    syncCascadeGroup(CASCADE_GROUPS.hm, filterOpts);
+    syncAllCascadeGroups(filterOpts);
   }
 
   async function ensureFilterOptionsLoaded() {
@@ -921,13 +978,14 @@
   }
 
   async function loadOverview() {
+    const cf = state.classFilter;
     const params = new URLSearchParams({
       schyy: state.currentSchyy,
       smt: state.currentSmt,
-      division: $("ovDivisionFilter").value,
-      department: $("ovDeptFilter").value,
-      grade: $("ovGradeFilter").value,
-      section: $("ovSectionFilter").value,
+      division: cf.division,
+      department: cf.department,
+      grade: cf.grade,
+      section: cf.section,
       course_type: $("ovCourseTypeFilter").value,
     });
     const data = await apiFetch(`/api/analytics/overview?${params.toString()}`);
@@ -1061,14 +1119,15 @@
 
   async function loadCourses() {
     const [sortBy, sortDir] = $("courseSortSelect").value.split(":");
+    const cf = state.classFilter;
     const params = new URLSearchParams({
       schyy: state.currentSchyy,
       smt: state.currentSmt,
       q: $("courseSearchInput").value.trim(),
-      division: $("courseDivisionFilter").value,
-      department: $("courseDeptFilter").value,
-      grade: $("courseGradeFilter").value,
-      section: $("courseSectionFilter").value,
+      division: cf.division,
+      department: cf.department,
+      grade: cf.grade,
+      section: cf.section,
       course_type: $("courseTypeFilter").value,
       status: $("courseStatusFilter").value,
       sort_by: sortBy,
@@ -1221,37 +1280,30 @@
   }
 
   async function loadDropAnalysis() {
+    const cf = state.classFilter;
     const params = new URLSearchParams({
       schyy: state.currentSchyy,
       smt: state.currentSmt,
       subject: state.dropSubject,
       teacher: state.dropTeacher,
-      division: state.dropDivision,
-      department: state.dropDepartment,
-      grade: state.dropGrade,
-      section: state.dropSection,
+      division: cf.division,
+      department: cf.department,
+      grade: cf.grade,
+      section: cf.section,
     });
     const data = await apiFetch(`/api/analytics/drops?${params.toString()}`);
     const opts = data.options || {};
-    const synced = syncCascadeGroup(CASCADE_GROUPS.drop, opts, {
-      division: state.dropDivision,
-      department: state.dropDepartment,
-      grade: state.dropGrade,
-      section: state.dropSection,
-    });
-    state.dropDivision = synced.division;
-    state.dropDepartment = synced.department;
-    state.dropGrade = synced.grade;
-    state.dropSection = synced.section;
+    state.dropOptions = opts;
+    const synced = syncAllCascadeGroups(opts);
 
     syncDropSelectors(opts);
 
     const s = data.summary;
     const filterDesc = [
-      state.dropDivision || "全部學制",
-      state.dropDepartment || null,
-      state.dropGrade || null,
-      state.dropSection || null,
+      synced.division || "全部學制",
+      synced.department || null,
+      synced.grade || null,
+      synced.section || null,
       state.dropSubject ? `科目：${state.dropSubject}` : "全部科目",
       state.dropTeacher ? `老師：${state.dropTeacher}` : "全部老師",
     ]
@@ -1412,13 +1464,14 @@
   }
 
   async function loadHeatmap() {
+    const cf = state.classFilter;
     const params = new URLSearchParams({
       schyy: state.currentSchyy,
       smt: state.currentSmt,
-      division: $("hmDivisionFilter").value,
-      department: $("hmDeptFilter").value,
-      grade: $("hmGradeFilter").value,
-      section: $("hmSectionFilter").value,
+      division: cf.division,
+      department: cf.department,
+      grade: cf.grade,
+      section: cf.section,
     });
     const data = await apiFetch(`/api/analytics/heatmap?${params.toString()}`);
     const metric = $("heatmapMetricSelect").value;
@@ -1799,16 +1852,8 @@
       state.coursePage = 1;
       state.dropSubject = "";
       state.dropTeacher = "";
-      state.dropDivision = "";
-      state.dropDepartment = "";
-      state.dropGrade = "";
-      state.dropSection = "";
       state.filterOptions = null;
-      for (const grp of Object.values(CASCADE_GROUPS)) {
-        for (const id of Object.values(grp)) {
-          if ($(id)) $(id).value = "";
-        }
-      }
+      state.dropOptions = null;
       const selectedSem = state.semesters.find((item) => `${item.schyy}:${item.smt}` === `${y}:${s}`);
       $("headerLastUpdated").textContent = selectedSem?.latest_captured_at
         ? `更新於 ${selectedSem.latest_captured_at.slice(0, 16).replace("T", " ")}`
@@ -1831,23 +1876,9 @@
       }
     });
 
-    const resetChildrenOnCascadeChange = (grp, changedKey) => {
-      if (changedKey === "divId") {
-        $(grp.deptId).value = "";
-        $(grp.gradeId).value = "";
-        $(grp.secId).value = "";
-      } else if (changedKey === "deptId") {
-        $(grp.gradeId).value = "";
-        $(grp.secId).value = "";
-      } else if (changedKey === "gradeId") {
-        $(grp.secId).value = "";
-      }
-    };
-
     for (const key of ["divId", "deptId", "gradeId", "secId"]) {
       $(CASCADE_GROUPS.ov[key]).addEventListener("change", () => {
-        resetChildrenOnCascadeChange(CASCADE_GROUPS.ov, key);
-        syncCascadeGroup(CASCADE_GROUPS.ov, state.filterOptions);
+        applyCascadeChange(CASCADE_GROUPS.ov, key);
         loadOverview().catch((e) => showToast(e.message, true));
       });
     }
@@ -1865,9 +1896,7 @@
     });
     for (const key of ["divId", "deptId", "gradeId", "secId"]) {
       $(CASCADE_GROUPS.course[key]).addEventListener("change", () => {
-        resetChildrenOnCascadeChange(CASCADE_GROUPS.course, key);
-        syncCascadeGroup(CASCADE_GROUPS.course, state.filterOptions);
-        state.coursePage = 1;
+        applyCascadeChange(CASCADE_GROUPS.course, key);
         loadCourses().catch((e) => showToast(e.message, true));
       });
     }
@@ -1895,28 +1924,12 @@
       });
     }
 
-    $("dropDivisionFilter").addEventListener("change", (e) => {
-      state.dropDivision = e.target.value;
-      state.dropDepartment = "";
-      state.dropGrade = "";
-      state.dropSection = "";
-      loadDropAnalysis().catch((err) => showToast(err.message, true));
-    });
-    $("dropDeptFilter").addEventListener("change", (e) => {
-      state.dropDepartment = e.target.value;
-      state.dropGrade = "";
-      state.dropSection = "";
-      loadDropAnalysis().catch((err) => showToast(err.message, true));
-    });
-    $("dropGradeFilter").addEventListener("change", (e) => {
-      state.dropGrade = e.target.value;
-      state.dropSection = "";
-      loadDropAnalysis().catch((err) => showToast(err.message, true));
-    });
-    $("dropSectionFilter").addEventListener("change", (e) => {
-      state.dropSection = e.target.value;
-      loadDropAnalysis().catch((err) => showToast(err.message, true));
-    });
+    for (const key of ["divId", "deptId", "gradeId", "secId"]) {
+      $(CASCADE_GROUPS.drop[key]).addEventListener("change", () => {
+        applyCascadeChange(CASCADE_GROUPS.drop, key);
+        loadDropAnalysis().catch((err) => showToast(err.message, true));
+      });
+    }
 
     $("dropSubjectSelect").addEventListener("change", (e) => {
       state.dropSubject = e.target.value;
@@ -1929,13 +1942,10 @@
     $("btnDropReset").addEventListener("click", () => {
       state.dropSubject = "";
       state.dropTeacher = "";
-      state.dropDivision = "";
-      state.dropDepartment = "";
-      state.dropGrade = "";
-      state.dropSection = "";
-      for (const id of Object.values(CASCADE_GROUPS.drop)) {
-        if ($(id)) $(id).value = "";
-      }
+      state.classFilter = { division: "", department: "", grade: "", section: "" };
+      saveClassFilter(state.classFilter);
+      const opts = state.filterOptions || state.dropOptions;
+      if (opts) syncAllCascadeGroups(opts);
       loadDropAnalysis().catch((err) => showToast(err.message, true));
     });
     $("btnDropToCompare").addEventListener("click", () => {
@@ -1972,8 +1982,7 @@
     );
     for (const key of ["divId", "deptId", "gradeId", "secId"]) {
       $(CASCADE_GROUPS.hm[key]).addEventListener("change", () => {
-        resetChildrenOnCascadeChange(CASCADE_GROUPS.hm, key);
-        syncCascadeGroup(CASCADE_GROUPS.hm, state.filterOptions);
+        applyCascadeChange(CASCADE_GROUPS.hm, key);
         loadHeatmap().catch((e) => showToast(e.message, true));
       });
     }

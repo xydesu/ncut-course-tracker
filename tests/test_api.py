@@ -78,6 +78,13 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         for removed in ("tab-jobs", "btnHeaderScrape", "manualScrapeForm", "schedulerConfigForm"):
             assert removed not in r_index.text
 
+        r_js = client.get("/static/app.js")
+        assert r_js.status_code == 200
+        for token in ("classFilter", "syncAllCascadeGroups", "ncut_class_filter_v1"):
+            assert token in r_js.text
+        for old_state in ("state.dropDivision", "state.dropDepartment", "state.dropGrade", "state.dropSection"):
+            assert old_state not in r_js.text
+
         r_health = client.get("/api/health")
         assert r_health.status_code == 200
         assert r_health.json()["status"] == "ok"
