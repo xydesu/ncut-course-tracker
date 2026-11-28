@@ -1,5 +1,33 @@
 (() => {
   const CLASS_FILTER_STORAGE_KEY = "ncut_class_filter_v1";
+  const THEME_STORAGE_KEY = "ncut_theme_v1";
+  const VALID_THEMES = new Set(["light", "dark", "system"]);
+
+  function loadSavedThemePref() {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (VALID_THEMES.has(saved)) return saved;
+    } catch (_) {}
+    return "system";
+  }
+
+  function saveThemePref(pref) {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, pref);
+    } catch (_) {}
+  }
+
+  function getSystemPrefersDark() {
+    return Boolean(
+      window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+    );
+  }
+
+  function resolveEffectiveTheme(pref) {
+    if (pref === "dark") return "dark";
+    if (pref === "light") return "light";
+    return getSystemPrefersDark() ? "dark" : "light";
+  }
 
   function loadSavedClassFilter() {
     const empty = { division: "", department: "", grade: "", section: "", includeCommon: false };
@@ -40,7 +68,11 @@
     compareList: null,
     compareSubject: "",
     compareTeacher: "",
+    themePref: loadSavedThemePref(),
+    effectiveTheme: "light",
     charts: {},
+    chartBuilders: {},
+    lastHeatmapData: null,
   };
 
   const SMT_LABELS = {
@@ -85,6 +117,104 @@
   function fmtDelta(d) {
     if (d === null || d === undefined || d === 0) return "0";
     return d > 0 ? `+${d}` : `${d}`;
+  }
+
+  const COMPOSITE_WEIGHT_DROP = 0.50;
+  const COMPOSITE_WEIGHT_CUMULATIVE = 0.35;
+  const COMPOSITE_WEIGHT_CHURN = 0.15;
+  const COMPOSITE_PRIOR_STRENGTH = 15;
+  const COMPOSITE_TOOLTIP =
+    "綜合退選率 = 貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)，群組採高點人數加權";
+
+  function computeRawCompositeDropJs(dropRate, cumulativeDropRate, churnRate) {
+    const parts = [];
+    if (dropRate !== null && dropRate !== undefined) {
+      parts.push([COMPOSITE_WEIGHT_DROP, Number(dropRate)]);
+    }
+    if (cumulativeDropRate !== null && cumulativeDropRate !== undefined) {
+      parts.push([COMPOSITE_WEIGHT_CUMULATIVE, Number(cumulativeDropRate)]);
+    }
+    if (churnRate !== null && churnRate !== undefined) {
+      parts.push([COMPOSITE_WEIGHT_CHURN, Math.min(Number(churnRate), 1.0)]);
+    }
+    if (!parts.length) return null;
+    const totalWeight = parts.reduce((acc, [w]) => acc + w, 0);
+    const weightedSum = parts.reduce((acc, [w, v]) => acc + w * v, 0);
+    return Number((weightedSum / totalWeight).toFixed(4));
+  }
+
+  function applyBayesianShrinkageJs(rawRate, sampleSize, priorRate, priorStrength = COMPOSITE_PRIOR_STRENGTH) {
+    if (rawRate === null || rawRate === undefined) return null;
+    if (priorRate === null || priorRate === undefined) return Number(Number(rawRate).toFixed(4));
+    const n = Math.max(0, Number(sampleSize) || 0);
+    return Number(((n * Number(rawRate) + priorStrength * Number(priorRate)) / (n + priorStrength)).toFixed(4));
+  }
+
+  function getItemRawCompositeJs(item) {
+    if (item.raw_composite_drop_rate !== undefined) return item.raw_composite_drop_rate;
+    return computeRawCompositeDropJs(item.drop_rate, item.cumulative_drop_rate, item.churn_rate);
+  }
+
+  function computeCompositePriorJs(courses) {
+    let totalPeak = 0;
+    let weightedSum = 0;
+    for (const c of courses) {
+      const raw = getItemRawCompositeJs(c);
+      const peak = Number(c.peak_registered || 0);
+      if (raw !== null && raw !== undefined && peak > 0) {
+        totalPeak += peak;
+        weightedSum += peak * Number(raw);
+      }
+    }
+    if (totalPeak <= 0) return null;
+    return Number((weightedSum / totalPeak).toFixed(4));
+  }
+
+  function computeGroupCompositeDropJs(items, priorRate) {
+    let totalPeak = 0;
+    let weightedSum = 0;
+    for (const x of items) {
+      const raw = getItemRawCompositeJs(x);
+      const peak = Number(x.peak_registered || 0);
+      if (raw !== null && raw !== undefined && peak > 0) {
+        totalPeak += peak;
+        weightedSum += peak * Number(raw);
+      }
+    }
+    if (totalPeak <= 0) {
+      return { raw_composite_drop_rate: null, composite_drop_rate: null };
+    }
+    const rawGroup = Number((weightedSum / totalPeak).toFixed(4));
+    const smoothed = applyBayesianShrinkageJs(rawGroup, totalPeak, priorRate);
+    return { raw_composite_drop_rate: rawGroup, composite_drop_rate: smoothed };
+  }
+
+  function formatCompositeTooltip(item) {
+    if (!item) return COMPOSITE_TOOLTIP;
+    const comp = fmtPct(item.composite_drop_rate);
+    const raw = fmtPct(item.raw_composite_drop_rate);
+    const peak = item.total_peak_registered !== undefined ? item.total_peak_registered : item.peak_registered;
+    const parts = [
+      `綜合退選率（貝氏平滑 m=15）：${comp}`,
+      `原始綜合退選率：${raw}`,
+      `高點人數：${fmtNum(peak ?? 0)} 人`,
+      `組成：自高點 ${fmtPct(item.drop_rate)} × 50% + 累計 ${fmtPct(item.cumulative_drop_rate)} × 35% + 換手 ${fmtPct(item.churn_rate)} (上限100%) × 15%`,
+    ];
+    return parts.join("\n");
+  }
+
+  function renderCompositeCell(rate, rawRate, peakCount, detailTitle) {
+    if (rate === null || rate === undefined) {
+      return `<span title="${escapeHtml(detailTitle || COMPOSITE_TOOLTIP)}">—</span>`;
+    }
+    const showRawSub =
+      rawRate !== null &&
+      rawRate !== undefined &&
+      Math.abs(Number(rawRate) - Number(rate)) >= 0.005;
+    const subHtml = showRawSub
+      ? `<div class="metric-sub">原始 ${fmtPct(rawRate)}${peakCount !== null && peakCount !== undefined ? ` ・ 高點${fmtNum(peakCount)}` : ""}</div>`
+      : "";
+    return `<div title="${escapeHtml(detailTitle || COMPOSITE_TOOLTIP)}"><div>${fmtPct(rate)}</div>${subHtml}</div>`;
   }
 
   function showToast(msg, isError = false) {
@@ -275,7 +405,7 @@
     });
   }
 
-  function summarizeDropGroupJs(items, runsCount = 0) {
+  function summarizeDropGroupJs(items, runsCount = 0, priorRate = null) {
     const capped = items.filter((x) => x.cap !== null && x.cap > 0);
     const frs = capped.map((x) => x.fill_rate).filter((v) => v !== null && v !== undefined);
     const multi = items.filter((x) => x.snapshot_count >= 2);
@@ -289,6 +419,7 @@
     const multiDrops = multi.reduce((a, x) => a + x.cumulative_drops, 0);
     const multiCap = multi.reduce((a, x) => a + (x.cap !== null && x.cap > 0 ? x.cap : x.peak_registered), 0);
     const totalEver = multiInit + multiAdds;
+    const compStats = computeGroupCompositeDropJs(items, priorRate);
     return {
       course_count: items.length,
       total_cap: totalCap,
@@ -300,6 +431,8 @@
       cumulative_drops: multiDrops,
       cumulative_drop_rate: multi.length && totalEver > 0 ? Number((multiDrops / totalEver).toFixed(4)) : null,
       churn_rate: multi.length && multiCap > 0 ? Number(((multiAdds + multiDrops) / multiCap).toFixed(4)) : null,
+      raw_composite_drop_rate: compStats.raw_composite_drop_rate,
+      composite_drop_rate: compStats.composite_drop_rate,
       avg_fill_rate: frs.length ? Number((frs.reduce((a, b) => a + b, 0) / frs.length).toFixed(4)) : null,
       snapshot_runs_count: runsCount,
     };
@@ -411,6 +544,10 @@
     if (p.endsWith("/api/analytics/overview")) {
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
       const all = bundle.courses || [];
+      const priorRate =
+        bundle.composite_drop_prior !== undefined
+          ? bundle.composite_drop_prior
+          : computeCompositePriorJs(all);
       const filtered = filterCourseListJs(all, {
         division: sp.get("division") || "",
         department: sp.get("department") || "",
@@ -426,6 +563,7 @@
       const totalCap = capped.reduce((a, x) => a + x.cap, 0);
       const capReg = capped.reduce((a, x) => a + x.registered, 0);
       const drs = filtered.filter((x) => x.drop_rate !== null && x.peak_registered >= 5).map((x) => x.drop_rate);
+      const compStats = computeGroupCompositeDropJs(filtered, priorRate);
       const med = frs.length
         ? frs.length % 2
           ? frs[(frs.length - 1) / 2]
@@ -466,6 +604,7 @@
             const gc = g.filter((x) => x.cap !== null && x.cap > 0);
             const gfr = gc.map((x) => x.fill_rate).filter((v) => v !== null);
             const gdr = g.filter((x) => x.drop_rate !== null && x.peak_registered >= 5).map((x) => x.drop_rate);
+            const gComp = computeGroupCompositeDropJs(g, priorRate);
             return {
               name,
               course_count: g.length,
@@ -474,6 +613,8 @@
               avg_fill_rate: gfr.length ? Number((gfr.reduce((a, b) => a + b, 0) / gfr.length).toFixed(4)) : null,
               full_count: g.filter((x) => x.enrollment_status === "full" || x.enrollment_status === "over_enrolled").length,
               avg_drop_rate: gdr.length ? Number((gdr.reduce((a, b) => a + b, 0) / gdr.length).toFixed(4)) : null,
+              composite_drop_rate: gComp.composite_drop_rate,
+              raw_composite_drop_rate: gComp.raw_composite_drop_rate,
             };
           })
           .sort((a, b) => b.course_count - a.course_count || b.total_registered - a.total_registered);
@@ -497,6 +638,9 @@
           zero_courses: filtered.filter((x) => x.enrollment_status === "zero").length,
           snapshot_runs_count: runs.length,
           avg_drop_rate: drs.length ? Number((drs.reduce((a, b) => a + b, 0) / drs.length).toFixed(4)) : null,
+          composite_drop_rate: compStats.composite_drop_rate,
+          raw_composite_drop_rate: compStats.raw_composite_drop_rate,
+          composite_drop_prior: priorRate,
           total_cumulative_adds: filtered.reduce((a, x) => a + x.cumulative_adds, 0),
           total_cumulative_drops: filtered.reduce((a, x) => a + x.cumulative_drops, 0),
           latest_captured_at: runs.length ? runs[runs.length - 1].captured_at : null,
@@ -565,6 +709,10 @@
     if (p.endsWith("/api/analytics/drops")) {
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
       const all = bundle.courses || [];
+      const priorRate =
+        bundle.composite_drop_prior !== undefined
+          ? bundle.composite_drop_prior
+          : computeCompositePriorJs(all);
       const { divisions, hierarchy } = buildHierarchyFromCoursesJs(all);
 
       const baseAll = filterCourseListJs(all, {
@@ -600,17 +748,37 @@
       const groups = Array.from(grouped.entries())
         .map(([key, items]) => {
           const [gSubj, gTch] = key.split("|||");
-          return { subject: gSubj, teacher: gTch, course_codes: items.map((x) => x.code), ...summarizeDropGroupJs(items, (bundle.runs || []).length) };
+          return {
+            subject: gSubj,
+            teacher: gTch,
+            course_codes: items.map((x) => x.code),
+            ...summarizeDropGroupJs(items, (bundle.runs || []).length, priorRate),
+          };
         })
-        .sort((a, b) => (b.drop_rate ?? -1) - (a.drop_rate ?? -1) || b.drop_from_peak - a.drop_from_peak || b.total_registered - a.total_registered);
+        .sort(
+          (a, b) =>
+            (b.composite_drop_rate ?? -1) - (a.composite_drop_rate ?? -1) ||
+            (b.drop_rate ?? -1) - (a.drop_rate ?? -1) ||
+            b.drop_from_peak - a.drop_from_peak ||
+            b.total_registered - a.total_registered
+        );
 
       return {
         schyy: bundle.schyy,
         smt: bundle.smt,
         options,
-        summary: summarizeDropGroupJs(filtered, (bundle.runs || []).length),
+        summary: summarizeDropGroupJs(filtered, (bundle.runs || []).length, priorRate),
         groups: groups.slice(0, 200),
-        courses: filtered.slice().sort((a, b) => (b.drop_rate ?? -1) - (a.drop_rate ?? -1) || b.registered - a.registered).slice(0, 200),
+        courses: filtered
+          .slice()
+          .sort(
+            (a, b) =>
+              (b.composite_drop_rate ?? -1) - (a.composite_drop_rate ?? -1) ||
+              (b.drop_rate ?? -1) - (a.drop_rate ?? -1) ||
+              b.drop_from_peak - a.drop_from_peak ||
+              b.registered - a.registered
+          )
+          .slice(0, 200),
         timeline: computeRunTimelineJs(bundle, new Set(filtered.map((x) => x.code))),
       };
     }
@@ -618,6 +786,10 @@
     if (p.endsWith("/api/analytics/rankings")) {
       const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
       const ms = bundle.courses || [];
+      const priorRate =
+        bundle.composite_drop_prior !== undefined
+          ? bundle.composite_drop_prior
+          : computeCompositePriorJs(ms);
       const limit = Number(sp.get("limit") || 25);
       const byTch = new Map();
       for (const c of ms) {
@@ -630,12 +802,15 @@
         .map(([teacher, items]) => {
           const frs = items.map((x) => x.fill_rate).filter((v) => v !== null);
           const drs = items.filter((x) => x.drop_rate !== null && x.peak_registered >= 5).map((x) => x.drop_rate);
+          const compStats = computeGroupCompositeDropJs(items, priorRate);
           return {
             teacher,
             course_count: items.length,
             total_registered: items.reduce((a, x) => a + x.registered, 0),
             avg_fill_rate: frs.length ? Number((frs.reduce((a, b) => a + b, 0) / frs.length).toFixed(4)) : null,
             avg_drop_rate: drs.length ? Number((drs.reduce((a, b) => a + b, 0) / drs.length).toFixed(4)) : null,
+            composite_drop_rate: compStats.composite_drop_rate,
+            raw_composite_drop_rate: compStats.raw_composite_drop_rate,
             over_enrolled_count: items.filter((x) => x.enrollment_status === "over_enrolled").length,
           };
         })
@@ -644,6 +819,15 @@
 
       return {
         most_over_enrolled: ms.filter((c) => c.fill_rate !== null && c.fill_rate >= 1.0).sort((a, b) => b.over_enrolled_count - a.over_enrolled_count || (b.fill_rate || 0) - (a.fill_rate || 0)).slice(0, limit),
+        highest_composite_drop_rate: ms
+          .filter((c) => c.composite_drop_rate !== null && c.composite_drop_rate !== undefined && (getItemRawCompositeJs(c) || 0) > 0)
+          .sort(
+            (a, b) =>
+              (b.composite_drop_rate || 0) - (a.composite_drop_rate || 0) ||
+              b.drop_from_peak - a.drop_from_peak ||
+              b.peak_registered - a.peak_registered
+          )
+          .slice(0, limit),
         highest_drop_rate: ms.filter((c) => c.drop_rate !== null && c.drop_rate > 0 && c.peak_registered >= 5).sort((a, b) => (b.drop_rate || 0) - (a.drop_rate || 0) || b.drop_from_peak - a.drop_from_peak).slice(0, limit),
         highest_churn: ms.filter((c) => c.churn_rate !== null && c.churn_rate > 0).sort((a, b) => (b.churn_rate || 0) - (a.churn_rate || 0)).slice(0, limit),
         under_minimum_risk: ms.filter((c) => c.enrollment_status === "under_minimum").sort((a, b) => b.under_minimum_deficit - a.under_minimum_deficit).slice(0, limit),
@@ -705,12 +889,17 @@
       const exact = options.subjects.includes(subj);
 
       const summarizeBundle = (b, isBase) => {
-        const filtered = (b.courses || []).filter((c) => {
+        const allCourses = b.courses || [];
+        const priorRate =
+          b.composite_drop_prior !== undefined
+            ? b.composite_drop_prior
+            : computeCompositePriorJs(allCourses);
+        const filtered = allCourses.filter((c) => {
           if (subj && (exact ? c.title_zh !== subj : !c.title_zh.toLowerCase().includes(subj.toLowerCase()))) return false;
           if (tch && !splitTeachersJs(c.teacher).includes(tch) && !String(c.teacher || "").toLowerCase().includes(tch.toLowerCase())) return false;
           return true;
         });
-        const agg = summarizeDropGroupJs(filtered, (b.runs || []).length);
+        const agg = summarizeDropGroupJs(filtered, (b.runs || []).length, priorRate);
         return {
           schyy: b.schyy,
           smt: b.smt,
@@ -744,6 +933,7 @@
         const avgFill = meanOrNull(cmpStats.map((x) => x.avg_fill_rate));
         const avgDrop = meanOrNull(cmpStats.map((x) => x.drop_rate));
         const avgCumDrop = meanOrNull(cmpStats.map((x) => x.cumulative_drop_rate));
+        const avgCompDrop = meanOrNull(cmpStats.map((x) => x.composite_drop_rate));
         const avgChurn = meanOrNull(cmpStats.map((x) => x.churn_rate));
         const avgOver = meanOrNull(cmpStats.map((x) => x.over_enrolled_count));
         const avgUnder = meanOrNull(cmpStats.map((x) => x.under_minimum_count));
@@ -756,6 +946,7 @@
           avg_fill_rate: avgFill,
           avg_drop_rate: avgDrop,
           avg_cumulative_drop_rate: avgCumDrop,
+          avg_composite_drop_rate: avgCompDrop,
           avg_churn_rate: avgChurn,
           avg_over_enrolled_count: Number((avgOver || 0).toFixed(1)),
           avg_under_minimum_count: Number((avgUnder || 0).toFixed(1)),
@@ -768,6 +959,7 @@
           fill_rate_diff: diffOrNull(baseStat.avg_fill_rate, avgFill, 4),
           drop_rate_diff: diffOrNull(baseStat.drop_rate, avgDrop, 4),
           cumulative_drop_rate_diff: diffOrNull(baseStat.cumulative_drop_rate, avgCumDrop, 4),
+          composite_drop_rate_diff: diffOrNull(baseStat.composite_drop_rate, avgCompDrop, 4),
           churn_rate_diff: diffOrNull(baseStat.churn_rate, avgChurn, 4),
           over_enrolled_diff: diffOrNull(baseStat.over_enrolled_count, avgOver, 1),
           under_minimum_diff: diffOrNull(baseStat.under_minimum_count, avgUnder, 1),
@@ -821,14 +1013,157 @@
     return `<span class="badge ${cls}">${escapeHtml(label)}</span>`;
   }
 
-  function renderChart(canvasId, config) {
+  function getThemePalette() {
+    const cs = window.getComputedStyle(document.documentElement);
+    const read = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
+    const isDark = document.documentElement.dataset.theme === "dark";
+    return {
+      isDark,
+      accent: read("--accent", isDark ? "#4da3ff" : "#0f5c99"),
+      accentRgb: read("--accent-rgb", isDark ? "77, 163, 255" : "15, 92, 153"),
+      success: read("--success", isDark ? "#4ade80" : "#157347"),
+      warning: read("--warning", isDark ? "#fbbf24" : "#b45309"),
+      danger: read("--danger", isDark ? "#f87171" : "#b91c1c"),
+      textPrimary: read("--text-primary", isDark ? "#ececef" : "#142030"),
+      textSecondary: read("--text-secondary", isDark ? "#a8a8b0" : "#4a5b70"),
+      textMuted: read("--text-muted", isDark ? "#82828c" : "#6f8096"),
+      borderColor: read("--border-color", isDark ? "#2f2f33" : "#dce3ec"),
+      chartGrid: read("--chart-grid", isDark ? "rgba(255, 255, 255, 0.09)" : "rgba(20, 32, 48, 0.1)"),
+      chartText: read("--chart-text", isDark ? "#a8a8b0" : "#4a5b70"),
+      chartTooltipBg: read("--chart-tooltip-bg", isDark ? "rgba(28, 28, 30, 0.96)" : "rgba(20, 32, 48, 0.92)"),
+      chartTooltipFg: read("--chart-tooltip-fg", isDark ? "#ececef" : "#ffffff"),
+      chartBarMuted: read("--chart-bar-muted", isDark ? "#52525b" : "#94a3b8"),
+      heatmapEmptyBg: read("--heatmap-empty-bg", isDark ? "#1e1e21" : "#f8fafc"),
+      heatmapEmptyFg: read("--heatmap-empty-fg", isDark ? "#7e7e88" : "#4a5b70"),
+    };
+  }
+
+  function applyChartThemeDefaults(palette) {
+    if (typeof window.Chart === "undefined") return;
+    window.Chart.defaults.color = palette.chartText;
+    window.Chart.defaults.borderColor = palette.chartGrid;
+  }
+
+  function updateThemeSwitcherUi(pref) {
+    const switcher = $("themeSwitcher");
+    if (!switcher) return;
+    switcher.querySelectorAll(".theme-btn[data-theme-value]").forEach((btn) => {
+      const active = btn.dataset.themeValue === pref;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  function withChartTheme(config, palette) {
+    const options = { ...(config.options || {}) };
+    const plugins = { ...(options.plugins || {}) };
+    const prevLegend = plugins.legend || {};
+    plugins.legend = {
+      ...prevLegend,
+      labels: {
+        ...(prevLegend.labels || {}),
+        color: palette.chartText,
+      },
+    };
+    plugins.tooltip = {
+      ...(plugins.tooltip || {}),
+      backgroundColor: palette.chartTooltipBg,
+      titleColor: palette.chartTooltipFg,
+      bodyColor: palette.chartTooltipFg,
+      borderColor: palette.borderColor,
+      borderWidth: 1,
+    };
+
+    const rawScales = options.scales || {};
+    const axisKeys = Array.from(new Set(["x", "y", ...Object.keys(rawScales)]));
+    const scales = {};
+    for (const axisKey of axisKeys) {
+      const prevAxis = rawScales[axisKey] || {};
+      scales[axisKey] = {
+        ...prevAxis,
+        ticks: {
+          ...(prevAxis.ticks || {}),
+          color: palette.chartText,
+        },
+        grid: {
+          ...(prevAxis.grid || {}),
+          color: palette.chartGrid,
+        },
+        border: {
+          ...(prevAxis.border || {}),
+          color: palette.borderColor,
+        },
+      };
+      if (prevAxis.title) {
+        scales[axisKey].title = {
+          ...prevAxis.title,
+          color: palette.chartText,
+        };
+      }
+    }
+
+    return {
+      ...config,
+      options: {
+        ...options,
+        plugins,
+        scales,
+      },
+    };
+  }
+
+  function renderChart(canvasId, configOrBuilder) {
     if (typeof window.Chart === "undefined") return;
     const canvas = $(canvasId);
     if (!canvas) return;
+    if (typeof configOrBuilder === "function") {
+      state.chartBuilders[canvasId] = configOrBuilder;
+    } else {
+      delete state.chartBuilders[canvasId];
+    }
+    const palette = getThemePalette();
+    applyChartThemeDefaults(palette);
+    const rawConfig =
+      typeof configOrBuilder === "function" ? configOrBuilder(palette) : configOrBuilder;
+    const themedConfig = withChartTheme(rawConfig, palette);
     if (state.charts[canvasId]) {
       state.charts[canvasId].destroy();
     }
-    state.charts[canvasId] = new window.Chart(canvas.getContext("2d"), config);
+    state.charts[canvasId] = new window.Chart(canvas.getContext("2d"), themedConfig);
+  }
+
+  function rerenderActiveVisuals() {
+    const modal = $("courseModal");
+    for (const canvasId of Object.keys(state.charts)) {
+      if (canvasId === "chartCourseHistory" && modal?.classList.contains("hidden")) {
+        continue;
+      }
+      const builder = state.chartBuilders[canvasId];
+      if (builder && $(canvasId)) {
+        renderChart(canvasId, builder);
+      }
+    }
+    if (state.lastHeatmapData && $("heatmapGridContainer")) {
+      renderHeatmapGrid(state.lastHeatmapData);
+    }
+  }
+
+  function applyTheme(pref, { persist = true, rerender = true } = {}) {
+    const normalized = VALID_THEMES.has(pref) ? pref : "system";
+    const effective = resolveEffectiveTheme(normalized);
+    state.themePref = normalized;
+    state.effectiveTheme = effective;
+    if (persist) {
+      saveThemePref(normalized);
+    }
+    const root = document.documentElement;
+    root.dataset.themePref = normalized;
+    root.dataset.theme = effective;
+    updateThemeSwitcherUi(normalized);
+    applyChartThemeDefaults(getThemePalette());
+    if (rerender) {
+      rerenderActiveVisuals();
+    }
   }
 
   async function loadSemesters() {
@@ -1075,10 +1410,10 @@
         <div class="kpi-value">${fmtPct(k.avg_fill_rate)}</div>
         <div class="kpi-sub">中位數：${fmtPct(k.median_fill_rate)}</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">平均退選率（自高點）</div>
-        <div class="kpi-value">${fmtPct(k.avg_drop_rate)}</div>
-        <div class="kpi-sub">累計加選 +${fmtNum(k.total_cumulative_adds)} / 退選 -${fmtNum(k.total_cumulative_drops)}</div>
+      <div class="kpi-card" title="${escapeHtml(COMPOSITE_TOOLTIP)}">
+        <div class="kpi-label"><span class="metric-hint">綜合退選率（人數加權）</span></div>
+        <div class="kpi-value">${fmtPct(k.composite_drop_rate)}</div>
+        <div class="kpi-sub">自高點平均 ${fmtPct(k.avg_drop_rate)} ・ 加選 +${fmtNum(k.total_cumulative_adds)} / 退選 -${fmtNum(k.total_cumulative_drops)}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">滿班與超收課程</div>
@@ -1092,7 +1427,7 @@
       </div>
     `;
 
-    renderChart("chartFillHistogram", {
+    renderChart("chartFillHistogram", (palette) => ({
       type: "bar",
       data: {
         labels: data.fill_rate_histogram.map((b) => b.label),
@@ -1100,7 +1435,7 @@
           {
             label: "課程門數",
             data: data.fill_rate_histogram.map((b) => b.count),
-            backgroundColor: "#0f5c99",
+            backgroundColor: palette.accent,
             borderRadius: 4,
           },
         ],
@@ -1110,9 +1445,9 @@
         maintainAspectRatio: false,
         plugins: { legend: { display: false } },
       },
-    });
+    }));
 
-    renderChart("chartRunTimeline", {
+    renderChart("chartRunTimeline", (palette) => ({
       type: "line",
       data: {
         labels: data.run_timeline.map((r) => r.captured_at.slice(5, 16).replace("T", " ")),
@@ -1120,8 +1455,8 @@
           {
             label: "總選課人次",
             data: data.run_timeline.map((r) => r.total_registered),
-            borderColor: "#0f5c99",
-            backgroundColor: "rgba(15, 92, 153, 0.12)",
+            borderColor: palette.accent,
+            backgroundColor: `rgba(${palette.accentRgb}, 0.16)`,
             tension: 0.2,
             yAxisID: "y",
           },
@@ -1130,7 +1465,7 @@
             data: data.run_timeline.map((r) =>
               r.avg_fill_rate !== null ? Number((r.avg_fill_rate * 100).toFixed(1)) : null
             ),
-            borderColor: "#157347",
+            borderColor: palette.success,
             tension: 0.2,
             yAxisID: "y1",
           },
@@ -1144,7 +1479,12 @@
           y1: { position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "選取率 %" } },
         },
       },
-    });
+    }));
+
+    const groupCompositeTip = (r) =>
+      r.composite_drop_rate !== null && r.composite_drop_rate !== undefined
+        ? `綜合退選率（貝氏平滑 m=15）：${fmtPct(r.composite_drop_rate)}\n原始人數加權：${fmtPct(r.raw_composite_drop_rate)}`
+        : COMPOSITE_TOOLTIP;
 
     $("tbodyCourseTypeSummary").innerHTML = data.by_course_type.length
       ? data.by_course_type
@@ -1157,11 +1497,12 @@
             <td class="num">${fmtNum(r.total_capacity)}</td>
             <td class="num">${fmtPct(r.avg_fill_rate)}</td>
             <td class="num">${fmtNum(r.full_count)}</td>
+            <td class="num">${renderCompositeCell(r.composite_drop_rate, r.raw_composite_drop_rate, null, groupCompositeTip(r))}</td>
             <td class="num">${fmtPct(r.avg_drop_rate)}</td>
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="7" class="meta-note">尚無資料</td></tr>`;
+      : `<tr><td colspan="8" class="meta-note">尚無資料</td></tr>`;
 
     $("tbodyDivisionSummary").innerHTML = data.by_division.length
       ? data.by_division
@@ -1173,11 +1514,12 @@
             <td class="num">${fmtNum(r.total_registered)}</td>
             <td class="num">${fmtPct(r.avg_fill_rate)}</td>
             <td class="num">${fmtNum(r.full_count)}</td>
+            <td class="num">${renderCompositeCell(r.composite_drop_rate, r.raw_composite_drop_rate, null, groupCompositeTip(r))}</td>
             <td class="num">${fmtPct(r.avg_drop_rate)}</td>
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="6" class="meta-note">尚無資料</td></tr>`;
+      : `<tr><td colspan="7" class="meta-note">尚無資料</td></tr>`;
   }
 
   async function loadCourses() {
@@ -1222,6 +1564,7 @@
             <td>${escapeHtml(c.class_name || "—")}</td>
             <td class="num">${fmtNum(c.registered)} / ${c.cap !== null ? fmtNum(c.cap) : "不限"}</td>
             <td class="num">${fmtPct(c.fill_rate)}</td>
+            <td class="num">${renderCompositeCell(c.composite_drop_rate, c.raw_composite_drop_rate, c.peak_registered, formatCompositeTooltip(c))}</td>
             <td class="num">${fmtPct(c.drop_rate)}</td>
             <td class="num">${fmtPct(c.churn_rate)}</td>
             <td class="num">${fmtDelta(c.last_delta)}</td>
@@ -1229,7 +1572,7 @@
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="11" class="meta-note">無符合條件的課程資料</td></tr>`;
+      : `<tr><td colspan="12" class="meta-note">無符合條件的課程資料</td></tr>`;
   }
 
   async function openCourseModal(code) {
@@ -1250,13 +1593,14 @@
     $("modalMetricsRow").innerHTML = `
       <div class="mini-stat"><div class="mini-stat-label">最新已選 / 上限</div><div class="mini-stat-val">${c.registered} / ${c.cap ?? "不限"}</div></div>
       <div class="mini-stat"><div class="mini-stat-label">選取率</div><div class="mini-stat-val">${fmtPct(c.fill_rate)}</div></div>
+      <div class="mini-stat" title="${escapeHtml(formatCompositeTooltip(c))}"><div class="mini-stat-label"><span class="metric-hint">綜合退選率</span></div><div class="mini-stat-val">${fmtPct(c.composite_drop_rate)}</div><div class="metric-sub">原始 ${fmtPct(c.raw_composite_drop_rate)} ・ 高點 ${fmtNum(c.peak_registered)} 人</div></div>
       <div class="mini-stat"><div class="mini-stat-label">自高點退選率</div><div class="mini-stat-val">${fmtPct(c.drop_rate)}</div></div>
       <div class="mini-stat"><div class="mini-stat-label">累計退選率</div><div class="mini-stat-val">${fmtPct(c.cumulative_drop_rate)}</div></div>
       <div class="mini-stat"><div class="mini-stat-label">換手流動率</div><div class="mini-stat-val">${fmtPct(c.churn_rate)}</div></div>
       <div class="mini-stat"><div class="mini-stat-label">男女比</div><div class="mini-stat-val">${c.male ?? "—"} / ${c.female ?? "—"}</div></div>
     `;
 
-    renderChart("chartCourseHistory", {
+    renderChart("chartCourseHistory", (palette) => ({
       type: "line",
       data: {
         labels: data.history.map((h) => h.captured_at.slice(5, 16).replace("T", " ")),
@@ -1264,22 +1608,22 @@
           {
             label: "已選人數",
             data: data.history.map((h) => h.registered),
-            borderColor: "#0f5c99",
-            backgroundColor: "rgba(15, 92, 153, 0.14)",
+            borderColor: palette.accent,
+            backgroundColor: `rgba(${palette.accentRgb}, 0.18)`,
             fill: true,
             tension: 0.2,
           },
           {
             label: "人數上限",
             data: data.history.map((h) => h.cap),
-            borderColor: "#b91c1c",
+            borderColor: palette.danger,
             borderDash: [5, 5],
             pointRadius: 0,
           },
         ],
       },
       options: { responsive: true, maintainAspectRatio: false },
-    });
+    }));
 
     $("tbodyModalHistory").innerHTML = data.history
       .slice()
@@ -1382,13 +1726,14 @@
     $("dropSummaryRow").innerHTML = `
       <div class="mini-stat"><div class="mini-stat-label">符合開課班數</div><div class="mini-stat-val">${fmtNum(s.course_count)}</div></div>
       <div class="mini-stat"><div class="mini-stat-label">高點 &rarr; 最新人數</div><div class="mini-stat-val">${fmtNum(s.total_peak_registered)} &rarr; ${fmtNum(s.total_registered)}</div></div>
+      <div class="mini-stat" title="${escapeHtml(formatCompositeTooltip(s))}"><div class="mini-stat-label"><span class="metric-hint">綜合退選率</span></div><div class="mini-stat-val">${fmtPct(s.composite_drop_rate)}</div><div class="metric-sub">原始 ${fmtPct(s.raw_composite_drop_rate)} ・ 高點 ${fmtNum(s.total_peak_registered)} 人</div></div>
       <div class="mini-stat"><div class="mini-stat-label">自高點退選率</div><div class="mini-stat-val">${fmtPct(s.drop_rate)}</div></div>
       <div class="mini-stat"><div class="mini-stat-label">累計退選率</div><div class="mini-stat-val">${fmtPct(s.cumulative_drop_rate)}</div></div>
       <div class="mini-stat"><div class="mini-stat-label">累計加 / 退選人次</div><div class="mini-stat-val">+${fmtNum(s.cumulative_adds)} / -${fmtNum(s.cumulative_drops)}</div></div>
       <div class="mini-stat"><div class="mini-stat-label">平均選取率（觀測 ${s.snapshot_runs_count} 次）</div><div class="mini-stat-val">${fmtPct(s.avg_fill_rate)}</div></div>
     `;
 
-    renderChart("chartDropTrend", {
+    renderChart("chartDropTrend", (palette) => ({
       type: "line",
       data: {
         labels: (data.timeline || []).map((pt) =>
@@ -1398,15 +1743,15 @@
           {
             label: "符合條件總修課人數",
             data: (data.timeline || []).map((pt) => pt.total_registered),
-            borderColor: "#0f5c99",
-            backgroundColor: "rgba(15, 92, 153, 0.14)",
+            borderColor: palette.accent,
+            backgroundColor: `rgba(${palette.accentRgb}, 0.18)`,
             fill: true,
             tension: 0.2,
           },
         ],
       },
       options: { responsive: true, maintainAspectRatio: false },
-    });
+    }));
 
     $("tbodyDropGroups").innerHTML = data.groups.length
       ? data.groups
@@ -1417,12 +1762,13 @@
             <td>${escapeHtml(g.teacher)}</td>
             <td class="num">${fmtNum(g.course_count)}</td>
             <td class="num">${fmtNum(g.total_peak_registered)} &rarr; ${fmtNum(g.total_registered)}</td>
+            <td class="num">${renderCompositeCell(g.composite_drop_rate, g.raw_composite_drop_rate, g.total_peak_registered, formatCompositeTooltip(g))}</td>
             <td class="num">${fmtPct(g.drop_rate)}</td>
             <td class="num">${fmtPct(g.cumulative_drop_rate)}</td>
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="6" class="meta-note">無符合條件的科目/老師資料</td></tr>`;
+      : `<tr><td colspan="7" class="meta-note">無符合條件的科目/老師資料</td></tr>`;
 
     $("tbodyDropCourses").innerHTML = data.courses.length
       ? data.courses
@@ -1434,13 +1780,14 @@
             <td>${escapeHtml(c.teacher || "—")}</td>
             <td class="num">${fmtNum(c.registered)} / ${c.cap !== null ? fmtNum(c.cap) : "不限"}</td>
             <td class="num">${fmtNum(c.peak_registered)} &rarr; ${fmtNum(c.registered)}</td>
+            <td class="num">${renderCompositeCell(c.composite_drop_rate, c.raw_composite_drop_rate, c.peak_registered, formatCompositeTooltip(c))}</td>
             <td class="num">${fmtPct(c.drop_rate)}</td>
             <td class="num">${fmtPct(c.cumulative_drop_rate)}</td>
             <td class="num">${fmtPct(c.churn_rate)}</td>
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="8" class="meta-note">無符合條件之開課明細</td></tr>`;
+      : `<tr><td colspan="9" class="meta-note">無符合條件之開課明細</td></tr>`;
   }
 
   async function loadRankings() {
@@ -1450,6 +1797,26 @@
         `/api/analytics/rankings?schyy=${state.currentSchyy}&smt=${state.currentSmt}&limit=25`
       ),
     ]);
+
+    const compDrops = data.highest_composite_drop_rate || [];
+    $("tbodyRankCompositeDrop").innerHTML = compDrops.length
+      ? compDrops
+          .map(
+            (c, i) => `
+          <tr data-code="${escapeHtml(c.code)}">
+            <td class="mono-num">${i + 1}</td>
+            <td><div class="course-title-main">${escapeHtml(c.title_zh)}</div><div class="course-title-sub">${escapeHtml(c.code)} ・ ${escapeHtml(c.class_name || c.division_name || "")}</div></td>
+            <td>${escapeHtml(c.teacher || "—")}</td>
+            <td class="num">${fmtNum(c.peak_registered)} &rarr; ${fmtNum(c.registered)}</td>
+            <td class="num">${fmtPct(c.drop_rate)}</td>
+            <td class="num">${fmtPct(c.cumulative_drop_rate)}</td>
+            <td class="num">${fmtPct(c.churn_rate)}</td>
+            <td class="num">${fmtPct(c.raw_composite_drop_rate)}</td>
+            <td class="num">${renderCompositeCell(c.composite_drop_rate, c.raw_composite_drop_rate, c.peak_registered, formatCompositeTooltip(c))}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="9" class="meta-note">需至少 2 次以上快照且人數異動才會產生綜合退選排行</td></tr>`;
 
     $("tbodyRankOver").innerHTML = data.most_over_enrolled.length
       ? data.most_over_enrolled
@@ -1523,27 +1890,18 @@
             <td class="num">${fmtNum(t.course_count)}</td>
             <td class="num">${fmtNum(t.total_registered)}</td>
             <td class="num">${fmtPct(t.avg_fill_rate)}</td>
+            <td class="num">${renderCompositeCell(t.composite_drop_rate, t.raw_composite_drop_rate, null, t.composite_drop_rate !== null && t.composite_drop_rate !== undefined ? `綜合退選率（貝氏平滑 m=15）：${fmtPct(t.composite_drop_rate)}\n原始人數加權：${fmtPct(t.raw_composite_drop_rate)}` : COMPOSITE_TOOLTIP)}</td>
             <td class="num">${fmtPct(t.avg_drop_rate)}</td>
             <td class="num">${fmtNum(t.over_enrolled_count)}</td>
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="7" class="meta-note">尚無教師資料</td></tr>`;
+      : `<tr><td colspan="8" class="meta-note">尚無教師資料</td></tr>`;
   }
 
-  async function loadHeatmap() {
-    const cf = state.classFilter;
-    const params = new URLSearchParams({
-      schyy: state.currentSchyy,
-      smt: state.currentSmt,
-      division: cf.division,
-      department: cf.department,
-      grade: cf.grade,
-      section: cf.section,
-      include_common: cf.includeCommon ? "1" : "0",
-    });
-    const data = await apiFetch(`/api/analytics/heatmap?${params.toString()}`);
+  function renderHeatmapGrid(data) {
     const metric = $("heatmapMetricSelect").value;
+    const palette = getThemePalette();
     const cellMap = new Map();
     let maxVal = 0;
     for (const cell of data.cells) {
@@ -1568,11 +1926,18 @@
             ? cell?.avg_fill_rate || 0
             : Number(cell?.[metric] || 0);
         const ratio = maxVal > 0 ? Math.min(1, rawVal / maxVal) : 0;
-        const bg =
-          rawVal === 0
-            ? "#f8fafc"
-            : `rgba(15, 92, 153, ${(0.12 + ratio * 0.72).toFixed(2)})`;
-        const fg = ratio > 0.55 ? "#ffffff" : "#142030";
+        let bg;
+        let fg;
+        if (rawVal === 0) {
+          bg = palette.heatmapEmptyBg;
+          fg = palette.heatmapEmptyFg;
+        } else if (palette.isDark) {
+          bg = `rgba(${palette.accentRgb}, ${(0.16 + ratio * 0.68).toFixed(2)})`;
+          fg = ratio > 0.62 ? "#0b1623" : "#ececef";
+        } else {
+          bg = `rgba(${palette.accentRgb}, ${(0.12 + ratio * 0.72).toFixed(2)})`;
+          fg = ratio > 0.55 ? "#ffffff" : palette.textPrimary;
+        }
         const display =
           metric === "avg_fill_rate"
             ? cell?.avg_fill_rate !== null && cell?.avg_fill_rate !== undefined
@@ -1613,6 +1978,22 @@
           )
           .join("") + `</ul>`;
     };
+  }
+
+  async function loadHeatmap() {
+    const cf = state.classFilter;
+    const params = new URLSearchParams({
+      schyy: state.currentSchyy,
+      smt: state.currentSmt,
+      division: cf.division,
+      department: cf.department,
+      grade: cf.grade,
+      section: cf.section,
+      include_common: cf.includeCommon ? "1" : "0",
+    });
+    const data = await apiFetch(`/api/analytics/heatmap?${params.toString()}`);
+    state.lastHeatmapData = data;
+    renderHeatmapGrid(data);
   }
 
   function fmtSignedNum(val, digits = 0) {
@@ -1704,6 +2085,11 @@
         <div class="kpi-value">${fmtPct(b.avg_fill_rate)}</div>
         <div class="kpi-sub">${m ? `多學期平均 ${fmtPct(m.avg_fill_rate)} ・ 差異 ${fmtSignedPctPt(d.fill_rate_diff)}` : "尚無對比學期"}</div>
       </div>
+      <div class="kpi-card" title="${escapeHtml(formatCompositeTooltip(b))}">
+        <div class="kpi-label"><span class="metric-hint">綜合退選率（單學期 vs 多學期均值）</span></div>
+        <div class="kpi-value">${fmtPct(b.composite_drop_rate)}</div>
+        <div class="kpi-sub">${m ? `多學期各期均值 ${fmtPct(m.avg_composite_drop_rate)} ・ 差異 ${fmtSignedPctPt(d.composite_drop_rate_diff)}` : "需 2 次以上週期觀測"}</div>
+      </div>
       <div class="kpi-card">
         <div class="kpi-label">自高點退選率（單學期內獨立計算）</div>
         <div class="kpi-value">${fmtPct(b.drop_rate)}</div>
@@ -1717,7 +2103,7 @@
     `;
 
     const rows = data.per_semester || [];
-    renderChart("chartCompareFill", {
+    renderChart("chartCompareFill", (palette) => ({
       type: "bar",
       data: {
         labels: rows.map((r) => (r.is_base ? `${r.label} (基準)` : r.label)),
@@ -1725,7 +2111,7 @@
           {
             label: "總修課人次",
             data: rows.map((r) => r.total_registered),
-            backgroundColor: rows.map((r) => (r.is_base ? "#0f5c99" : "#94a3b8")),
+            backgroundColor: rows.map((r) => (r.is_base ? palette.accent : palette.chartBarMuted)),
             borderRadius: 4,
             yAxisID: "y",
           },
@@ -1735,7 +2121,7 @@
             data: rows.map((r) =>
               r.avg_fill_rate !== null ? Number((r.avg_fill_rate * 100).toFixed(1)) : null
             ),
-            borderColor: "#157347",
+            borderColor: palette.success,
             tension: 0.2,
             yAxisID: "y1",
           },
@@ -1749,17 +2135,27 @@
           y1: { position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "選取率 %" } },
         },
       },
-    });
+    }));
 
-    renderChart("chartCompareDrop", {
+    renderChart("chartCompareDrop", (palette) => ({
       type: "bar",
       data: {
         labels: rows.map((r) => (r.is_base ? `${r.label} (基準)` : r.label)),
         datasets: [
           {
+            label: "綜合退選率 (%)",
+            data: rows.map((r) =>
+              r.composite_drop_rate !== null && r.composite_drop_rate !== undefined
+                ? Number((r.composite_drop_rate * 100).toFixed(1))
+                : null
+            ),
+            backgroundColor: palette.isDark ? "#a78bfa" : "#6d28d9",
+            borderRadius: 4,
+          },
+          {
             label: "自高點退選率 (%)",
             data: rows.map((r) => (r.drop_rate !== null ? Number((r.drop_rate * 100).toFixed(1)) : null)),
-            backgroundColor: "#b91c1c",
+            backgroundColor: palette.danger,
             borderRadius: 4,
           },
           {
@@ -1767,13 +2163,13 @@
             data: rows.map((r) =>
               r.cumulative_drop_rate !== null ? Number((r.cumulative_drop_rate * 100).toFixed(1)) : null
             ),
-            backgroundColor: "#b45309",
+            backgroundColor: palette.warning,
             borderRadius: 4,
           },
           {
             label: "換手流動率 (%)",
             data: rows.map((r) => (r.churn_rate !== null ? Number((r.churn_rate * 100).toFixed(1)) : null)),
-            backgroundColor: "#0f5c99",
+            backgroundColor: palette.accent,
             borderRadius: 4,
           },
         ],
@@ -1785,7 +2181,7 @@
           y: { title: { display: true, text: "百分比 %" } },
         },
       },
-    });
+    }));
 
     let matrixHtml = `
       <tr class="compare-row-highlight">
@@ -1794,6 +2190,7 @@
         <td class="num">${fmtNum(b.total_registered)}</td>
         <td class="num">${fmtNum(b.total_cap)}</td>
         <td class="num">${fmtPct(b.avg_fill_rate)}</td>
+        <td class="num">${renderCompositeCell(b.composite_drop_rate, b.raw_composite_drop_rate, b.total_peak_registered, formatCompositeTooltip(b))}</td>
         <td class="num">${fmtPct(b.drop_rate)}</td>
         <td class="num">${fmtPct(b.cumulative_drop_rate)}</td>
         <td class="num">${fmtPct(b.churn_rate)}</td>
@@ -1811,6 +2208,7 @@
           <td class="num">${fmtNum(m.avg_total_registered)}</td>
           <td class="num">${fmtNum(m.avg_total_cap)}</td>
           <td class="num">${fmtPct(m.avg_fill_rate)}</td>
+          <td class="num">${fmtPct(m.avg_composite_drop_rate)}</td>
           <td class="num">${fmtPct(m.avg_drop_rate)}</td>
           <td class="num">${fmtPct(m.avg_cumulative_drop_rate)}</td>
           <td class="num">${fmtPct(m.avg_churn_rate)}</td>
@@ -1824,6 +2222,7 @@
           <td class="num">${fmtSignedNum(d.registered_diff, 1)}</td>
           <td class="num">—</td>
           <td class="num">${fmtSignedPctPt(d.fill_rate_diff)}</td>
+          <td class="num">${fmtSignedPctPt(d.composite_drop_rate_diff)}</td>
           <td class="num">${fmtSignedPctPt(d.drop_rate_diff)}</td>
           <td class="num">${fmtSignedPctPt(d.cumulative_drop_rate_diff)}</td>
           <td class="num">${fmtSignedPctPt(d.churn_rate_diff)}</td>
@@ -1843,6 +2242,7 @@
           <td class="num">${fmtNum(r.total_registered)}</td>
           <td class="num">${fmtNum(r.total_cap)}</td>
           <td class="num">${fmtPct(r.avg_fill_rate)}</td>
+          <td class="num">${renderCompositeCell(r.composite_drop_rate, r.raw_composite_drop_rate, r.total_peak_registered, formatCompositeTooltip(r))}</td>
           <td class="num">${fmtPct(r.drop_rate)}</td>
           <td class="num">${fmtPct(r.cumulative_drop_rate)}</td>
           <td class="num">${fmtPct(r.churn_rate)}</td>
@@ -1868,11 +2268,12 @@
             <td>${escapeHtml(c.class_name || "—")}</td>
             <td class="num">${c.registered} / ${c.cap ?? "不限"}</td>
             <td class="num">${fmtPct(c.fill_rate)}</td>
+            <td class="num">${renderCompositeCell(c.composite_drop_rate, c.raw_composite_drop_rate, c.peak_registered, formatCompositeTooltip(c))}</td>
             <td class="num">${fmtPct(c.drop_rate)}</td>
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="8" class="meta-note">無符合條件之課程明細</td></tr>`;
+      : `<tr><td colspan="9" class="meta-note">無符合條件之課程明細</td></tr>`;
   }
 
   async function loadHistorical() {
@@ -1895,11 +2296,12 @@
             <td>${escapeHtml(m.class_name || "—")}</td>
             <td class="num">${m.registered} / ${m.cap ?? "不限"}</td>
             <td class="num">${fmtPct(m.fill_rate)}</td>
+            <td class="num">${renderCompositeCell(m.composite_drop_rate, m.raw_composite_drop_rate, m.peak_registered, formatCompositeTooltip(m))}</td>
             <td class="num">${fmtPct(m.drop_rate)}</td>
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="8" class="meta-note">請輸入課名關鍵字或教師姓名查詢跨學期趨勢</td></tr>`;
+      : `<tr><td colspan="9" class="meta-note">請輸入課名關鍵字或教師姓名查詢跨學期趨勢</td></tr>`;
   }
 
   function bindEvents() {
@@ -1986,7 +2388,7 @@
       loadCourses().catch((e) => showToast(e.message, true));
     });
 
-    for (const tbodyId of ["tbodyCourses", "tbodyDropCourses", "tbodyRankOver", "tbodyRankDrop", "tbodyRankChurn", "tbodyRankRisk"]) {
+    for (const tbodyId of ["tbodyCourses", "tbodyDropCourses", "tbodyRankCompositeDrop", "tbodyRankOver", "tbodyRankDrop", "tbodyRankChurn", "tbodyRankRisk"]) {
       $(tbodyId).addEventListener("click", (ev) => {
         const row = ev.target.closest("tr[data-code]");
         if (row) openCourseModal(row.dataset.code).catch((e) => showToast(e.message, true));
@@ -2086,9 +2488,39 @@
       state.compareList = checkedLabels;
       loadSemesterComparison().catch((err) => showToast(err.message, true));
     });
+
+    const themeSwitcher = $("themeSwitcher");
+    if (themeSwitcher) {
+      themeSwitcher.addEventListener("click", (ev) => {
+        const btn = ev.target.closest(".theme-btn[data-theme-value]");
+        if (!btn) return;
+        applyTheme(btn.dataset.themeValue, { persist: true, rerender: true });
+      });
+    }
+
+    if (window.matchMedia) {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      const onSystemThemeChange = () => {
+        if (state.themePref === "system") {
+          applyTheme("system", { persist: false, rerender: true });
+        }
+      };
+      if (typeof mq.addEventListener === "function") {
+        mq.addEventListener("change", onSystemThemeChange);
+      } else if (typeof mq.addListener === "function") {
+        mq.addListener(onSystemThemeChange);
+      }
+    }
+
+    window.addEventListener("storage", (ev) => {
+      if (ev.key === THEME_STORAGE_KEY) {
+        applyTheme(loadSavedThemePref(), { persist: false, rerender: true });
+      }
+    });
   }
 
   async function init() {
+    applyTheme(state.themePref, { persist: false, rerender: false });
     bindEvents();
     await loadSemesters();
     await refreshActiveTab();

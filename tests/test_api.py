@@ -88,6 +88,8 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
             'id="hmIncludeCommon"',
         ):
             assert cid in r_index.text
+        assert "tbodyRankCompositeDrop" in r_index.text
+        assert 'value="composite_drop_rate:desc"' in r_index.text
         for old_id in ("ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter", "<datalist"):
             assert old_id not in r_index.text
         for removed in ("tab-jobs", "btnHeaderScrape", "manualScrapeForm", "schedulerConfigForm"):
@@ -95,7 +97,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
 
         r_js = client.get("/static/app.js")
         assert r_js.status_code == 200
-        for token in ("classFilter", "syncAllCascadeGroups", "ncut_class_filter_v1", 'currentSchyy: ""'):
+        for token in ("classFilter", "syncAllCascadeGroups", "ncut_class_filter_v1", 'currentSchyy: ""', "computeGroupCompositeDropJs"):
             assert token in r_js.text
         for old_state in ("state.dropDivision", "state.dropDepartment", "state.dropGrade", "state.dropSection"):
             assert old_state not in r_js.text
@@ -122,6 +124,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         )
         assert r_ov.status_code == 200
         assert r_ov.json()["kpis"]["total_registered"] == 32
+        assert "composite_drop_rate" in r_ov.json()["kpis"]
         assert "電子工程系" in r_ov.json()["filter_options"]["hierarchy"]["四技日間部"]
 
         r_list = client.get(
@@ -150,6 +153,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         r_rank = client.get("/api/analytics/rankings?schyy=115&smt=1")
         assert r_rank.status_code == 200
         assert len(r_rank.json()["most_popular"]) == 1
+        assert "highest_composite_drop_rate" in r_rank.json()
 
         r_drop = client.get(
             "/api/analytics/drops",
@@ -167,6 +171,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         assert r_drop.status_code == 200
         drop_data = r_drop.json()
         assert drop_data["summary"]["course_count"] == 1
+        assert "composite_drop_rate" in drop_data["summary"]
         assert drop_data["options"]["subjects"] == ["雲端科技應用"]
         assert drop_data["options"]["teachers"] == ["朱漢興"]
 
@@ -177,6 +182,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         assert r_cmp.status_code == 200
         cmp_data = r_cmp.json()
         assert cmp_data["base"]["total_registered"] == 32
+        assert "composite_drop_rate" in cmp_data["base"]
         assert cmp_data["multi_avg"] is None
 
         r_hm = client.get(
@@ -195,7 +201,9 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
 
         r_csv = client.get("/api/export/csv?schyy=115&smt=1")
         assert r_csv.status_code == 200
-        assert "雲端科技應用" in r_csv.content.decode("utf-8-sig")
+        csv_text = r_csv.content.decode("utf-8-sig")
+        assert "雲端科技應用" in csv_text
+        assert "綜合退選率" in csv_text
 
         r_json = client.get("/api/export/json?schyy=115&smt=1")
         assert r_json.status_code == 200
@@ -324,3 +332,39 @@ def test_scheduler_and_cli_auto_semester_resolution(tmp_path: Path, monkeypatch)
     cli_runs = get_scrape_runs(cli_db)
     assert len(cli_runs) == 1
     assert (cli_runs[0]["schyy"], cli_runs[0]["smt"]) == ("116", "1")
+
+
+def test_dark_mode_assets_and_static_build(tmp_path: Path) -> None:
+    from ncut_tracker.static_builder import build_static_site
+
+    db_path = tmp_path / "dark_mode_test.db"
+    init_db(db_path)
+    app = create_app(db_path)
+
+    with TestClient(app) as client:
+        r_index = client.get("/")
+        assert r_index.status_code == 200
+        assert '<meta name="color-scheme" content="light dark" />' in r_index.text
+        assert 'id="themeSwitcher"' in r_index.text
+        for val in ('data-theme-value="light"', 'data-theme-value="dark"', 'data-theme-value="system"'):
+            assert val in r_index.text
+        assert "ncut_theme_v1" in r_index.text
+        assert "dataset.theme" in r_index.text
+
+        r_css = client.get("/static/styles.css")
+        assert r_css.status_code == 200
+        for token in (':root[data-theme="dark"]', "#121212", "#1c1c1e", ".theme-switcher"):
+            assert token in r_css.text
+
+        r_js = client.get("/static/app.js")
+        assert r_js.status_code == 200
+        for token in ("THEME_STORAGE_KEY", "ncut_theme_v1", "applyTheme", "getThemePalette", "prefers-color-scheme"):
+            assert token in r_js.text
+
+    out_dir = tmp_path / "_site"
+    build_static_site(db_path, out_dir)
+    static_html = (out_dir / "index.html").read_text(encoding="utf-8")
+    assert '<meta name="ncut-data-mode" content="static" />' in static_html
+    assert "ncut_theme_v1" in static_html
+    assert 'id="themeSwitcher"' in static_html
+

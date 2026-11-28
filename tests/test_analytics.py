@@ -46,8 +46,10 @@ def test_single_and_multi_snapshot_metrics() -> None:
     assert single["female_ratio"] == 0.25
     assert single["drop_rate"] is None
     assert single["churn_rate"] is None
+    assert single["raw_composite_drop_rate"] is None
+    assert single["composite_drop_rate"] is None
 
-    # 多時間點：30 -> 45 -> 36（從高點 45 退選 9 人，退選率 20%）
+    # 多時間點：30 -> 45 -> 36（從高點 45 退選 9 人，退選率 20%，換手率 60%）
     multi = compute_course_metrics(
         course,
         [
@@ -66,8 +68,88 @@ def test_single_and_multi_snapshot_metrics() -> None:
     assert multi["cumulative_drops"] == 9
     assert multi["cumulative_drop_rate"] == 0.2
     assert multi["churn_rate"] == 0.6
+    # 0.50*0.2 + 0.35*0.2 + 0.15*0.6 = 0.26
+    assert multi["raw_composite_drop_rate"] == 0.26
+    assert multi["composite_drop_rate"] == 0.26
     assert multi["last_delta"] == -9
     assert multi["net_change"] == 6
+
+
+def test_composite_drop_rate_bayesian_smoothing_and_churn_cap(tmp_path: Path) -> None:
+    db_path = tmp_path / "composite_test.db"
+    init_db(db_path)
+
+    # 3001: 小班課 (高點 3 -> 2, drop=0.3333, cum=0.3333, churn=0.10 -> raw=0.2983)
+    # 3002: 大班高退選課 (高點 60 -> 42, drop=0.30, cum=0.30, churn=0.30 -> raw=0.30)
+    # 3003: 高換手課 cap=10 (8 -> 10 -> 4 -> 10, drop=0, cum=6/16=0.375, churn=14/10=1.4 -> 截斷為 1.0)
+    # 3004: 零退選零流動穩定課 (50 -> 50 -> raw=0.0, 不應進高退選榜)
+    snaps = [
+        ("2026-09-01T10:00:00+08:00", [(3, 10), (60, 60), (8, 10), (50, 50)]),
+        ("2026-09-02T10:00:00+08:00", [(2, 10), (42, 60), (10, 10), (50, 50)]),
+        ("2026-09-03T10:00:00+08:00", [(2, 10), (42, 60), (4, 10), (50, 50)]),
+        ("2026-09-04T10:00:00+08:00", [(2, 10), (42, 60), (10, 10), (50, 50)]),
+    ]
+    for ts, rows in snaps:
+        rid = create_scrape_run(db_path, schyy="115", smt="1", scope_type="all")
+        courses_payload = []
+        for idx, (reg, cap) in enumerate(rows):
+            code = f"300{idx + 1}"
+            teacher = "陳老師" if idx in (0, 1) else "林老師"
+            courses_payload.append(
+                {
+                    "code": code,
+                    "title_zh": f"測試課程{idx + 1}",
+                    "raw_title": f"測試課程{idx + 1}(四技日間部)",
+                    "division_name": "四技日間部",
+                    "cap": cap,
+                    "registered": reg,
+                    "teacher": teacher,
+                    "course_type": "選修",
+                }
+            )
+        save_scraped_courses(
+            db_path,
+            run_id=rid,
+            schyy="115",
+            smt="1",
+            captured_at=ts,
+            courses=courses_payload,
+        )
+        finish_scrape_run(
+            db_path, rid, status="completed", total_pages=1, completed_pages=1, courses_count=4
+        )
+
+    ov = compute_overview(db_path, schyy="115", smt="1")
+    prior = ov["kpis"]["composite_drop_prior"]
+    assert prior is not None
+    # 全校無篩選時 composite_drop_rate 應等於先驗均值
+    assert ov["kpis"]["composite_drop_rate"] == prior
+    assert ov["kpis"]["raw_composite_drop_rate"] == prior
+
+    # 查詢與排序：大班 3002 應因貝氏平滑排名高於小班 3001
+    q_res = query_courses(db_path, schyy="115", smt="1", sort_by="composite_drop_rate", sort_dir="desc")
+    by_code = {x["code"]: x for x in q_res["items"]}
+
+    # 3003 churn=1.4 被截斷至 1.0: 0.50*0 + 0.35*0.375 + 0.15*1.0 = 0.28125 -> 0.2812 (round half to even)
+    assert by_code["3003"]["churn_rate"] == 1.4
+    assert by_code["3003"]["raw_composite_drop_rate"] == 0.2812
+    assert by_code["3004"]["raw_composite_drop_rate"] == 0.0
+
+    # 小班 3001 (n=3) 向先驗收縮幅度大於大班 3002 (n=60)
+    assert by_code["3002"]["composite_drop_rate"] > by_code["3001"]["composite_drop_rate"]
+    assert by_code["3001"]["composite_drop_rate"] < by_code["3001"]["raw_composite_drop_rate"]
+
+    # 排行榜：零退選零流動課程 3004 不得進入 highest_composite_drop_rate
+    ranks = compute_rankings(db_path, schyy="115", smt="1")
+    comp_codes = [x["code"] for x in ranks["highest_composite_drop_rate"]]
+    assert comp_codes[0] == "3002"
+    assert "3004" not in comp_codes
+    assert all("composite_drop_rate" in t for t in ranks["top_teachers"])
+
+    # CSV 匯出含新欄位
+    csv_text = export_courses_csv(db_path, schyy="115", smt="1").decode("utf-8-sig")
+    assert "綜合退選率" in csv_text
+    assert "原始綜合退選率" in csv_text
 
 
 def test_parse_schedule_slots() -> None:
@@ -261,8 +343,11 @@ def test_drop_analysis_by_subject_teacher_and_semester_isolation(tmp_path: Path)
     assert res["summary"]["total_registered"] == 72
     assert res["summary"]["drop_from_peak"] == 18
     assert res["summary"]["drop_rate"] == 0.2
+    assert res["summary"]["composite_drop_rate"] is not None
+    assert res["summary"]["raw_composite_drop_rate"] is not None
     assert len(res["groups"]) == 1
     assert res["groups"][0]["course_codes"] == ["1101", "1102"]
+    assert res["groups"][0]["composite_drop_rate"] is not None
     assert len(res["timeline"]) == 2
     assert [pt["total_registered"] for pt in res["timeline"]] == [90, 72]
 
@@ -270,6 +355,7 @@ def test_drop_analysis_by_subject_teacher_and_semester_isolation(tmp_path: Path)
     res_old = compute_drop_analysis(db_path, schyy="114", smt="2", subject="電子學", teacher="張老師")
     assert res_old["summary"]["course_count"] == 1
     assert res_old["summary"]["drop_rate"] is None
+    assert res_old["summary"]["composite_drop_rate"] is None
 
 
 def test_parse_class_hierarchy_real_ncut_cases() -> None:
@@ -571,10 +657,13 @@ def test_semester_comparison_single_vs_multi(tmp_path: Path) -> None:
     )
     assert cmp["base"]["total_registered"] == 45
     assert cmp["base"]["drop_rate"] == 0.1
+    assert cmp["base"]["composite_drop_rate"] is not None
     assert cmp["multi_avg"]["semester_count"] == 2
     assert cmp["multi_avg"]["avg_total_registered"] == 37.5
     # (0.25 + 0.10) / 2 = 0.175
     assert cmp["multi_avg"]["avg_drop_rate"] == 0.175
+    assert cmp["multi_avg"]["avg_composite_drop_rate"] is not None
     assert cmp["deltas"]["registered_diff"] == 7.5
     assert cmp["deltas"]["drop_rate_diff"] == -0.075
+    assert cmp["deltas"]["composite_drop_rate_diff"] is not None
     assert len(cmp["per_semester"]) == 3

@@ -3,7 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>勤益選課數據觀測站 | NCUT Course Insights</title>
+  <script>
+    (function () {
+      var key = "ncut_theme_v1";
+      var pref = "system";
+      try {
+        var saved = window.localStorage.getItem(key);
+        if (saved === "light" || saved === "dark" || saved === "system") pref = saved;
+      } catch (_) {}
+      var isDark =
+        pref === "dark" ||
+        (pref === "system" &&
+          window.matchMedia &&
+          window.matchMedia("(prefers-color-scheme: dark)").matches);
+      var root = document.documentElement;
+      root.dataset.themePref = pref;
+      root.dataset.theme = isDark ? "dark" : "light";
+    })();
+  </script>
   <link rel="stylesheet" href="./static/styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js" defer></script>
   <script src="./static/app.js" defer></script>
@@ -31,6 +50,28 @@
           </label>
           <button id="btnQuickExportCsv" type="button" class="btn btn-secondary">下載 CSV</button>
           <button id="btnQuickExportJson" type="button" class="btn btn-secondary">下載 JSON</button>
+          <div id="themeSwitcher" class="theme-switcher" role="group" aria-label="顯示主題切換">
+            <button type="button" class="theme-btn" data-theme-value="light" aria-pressed="false" title="淺色模式">
+              <svg class="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+              </svg>
+              <span>淺色</span>
+            </button>
+            <button type="button" class="theme-btn" data-theme-value="dark" aria-pressed="false" title="深色模式">
+              <svg class="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+              <span>深色</span>
+            </button>
+            <button type="button" class="theme-btn" data-theme-value="system" aria-pressed="true" title="跟隨系統主題">
+              <svg class="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <path d="M8 21h8M12 17v4" />
+              </svg>
+              <span>系統</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -137,6 +178,7 @@
                     <th class="num">總上限名額</th>
                     <th class="num">平均選取率</th>
                     <th class="num">滿班/超收數</th>
+                    <th class="num"><span class="metric-hint" title="貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)，群組採高點人數加權">綜合退選率</span></th>
                     <th class="num">平均退選率</th>
                   </tr>
                 </thead>
@@ -158,6 +200,7 @@
                     <th class="num">總已選人次</th>
                     <th class="num">平均選取率</th>
                     <th class="num">滿班數</th>
+                    <th class="num"><span class="metric-hint" title="貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)，群組採高點人數加權">綜合退選率</span></th>
                     <th class="num">平均退選率</th>
                   </tr>
                 </thead>
@@ -209,6 +252,7 @@
           <select id="courseSortSelect" class="select-input">
             <option value="fill_rate:desc">選取率（高到低）</option>
             <option value="fill_rate:asc">選取率（低到高）</option>
+            <option value="composite_drop_rate:desc">綜合退選率（高到低）</option>
             <option value="drop_rate:desc">自高點退選率（高到低）</option>
             <option value="cumulative_drop_rate:desc">累計退選率（高到低）</option>
             <option value="churn_rate:desc">換手流動率（高到低）</option>
@@ -235,6 +279,7 @@
                   <th>班級</th>
                   <th class="num">已選 / 上限</th>
                   <th class="num">選取率</th>
+                  <th class="num"><span class="metric-hint" title="貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)">綜合退選率</span></th>
                   <th class="num">自高點退選率</th>
                   <th class="num">換手率</th>
                   <th class="num">最近異動</th>
@@ -334,6 +379,7 @@
                       <th>老師</th>
                       <th class="num">班數</th>
                       <th class="num">高點 &rarr; 最新</th>
+                      <th class="num"><span class="metric-hint" title="貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)，群組採高點人數加權">綜合退選率</span></th>
                       <th class="num">自高點退選率</th>
                       <th class="num">累計退選率</th>
                     </tr>
@@ -353,6 +399,7 @@
                   <th>老師</th>
                   <th class="num">已選 / 上限</th>
                   <th class="num">高點 &rarr; 最新</th>
+                  <th class="num"><span class="metric-hint" title="貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)">綜合退選率</span></th>
                   <th class="num">自高點退選率</th>
                   <th class="num">累計退選率</th>
                   <th class="num">換手率</th>
@@ -364,6 +411,31 @@
         </div>
 
         <div class="rankings-grid">
+          <div class="panel panel-span-2">
+            <div class="panel-header">
+              <h3>最高綜合退選率排行（貝氏平滑）</h3>
+              <span class="panel-sub">貝氏平滑 (m=15) 抑制小班波動，點擊任一列查看趨勢</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table clickable-rows">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>課程</th>
+                    <th>教師</th>
+                    <th class="num">高點 &rarr; 最新</th>
+                    <th class="num">自高點</th>
+                    <th class="num">累計</th>
+                    <th class="num">換手</th>
+                    <th class="num">原始綜合</th>
+                    <th class="num"><span class="metric-hint" title="貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)">綜合退選率</span></th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyRankCompositeDrop"></tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="panel">
             <div class="panel-header">
               <h3>最搶手與超收課程排行</h3>
@@ -464,6 +536,7 @@
                     <th class="num">開課門數</th>
                     <th class="num">總修課人次</th>
                     <th class="num">平均選取率</th>
+                    <th class="num"><span class="metric-hint" title="貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)，群組採高點人數加權">綜合退選率</span></th>
                     <th class="num">平均退選率</th>
                     <th class="num">超收門數</th>
                   </tr>
@@ -610,6 +683,7 @@
                   <th class="num">總修課人次</th>
                   <th class="num">總名額上限</th>
                   <th class="num">平均選取率</th>
+                  <th class="num"><span class="metric-hint" title="貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)，群組採高點人數加權">綜合退選率</span></th>
                   <th class="num">自高點退選率</th>
                   <th class="num">累計退選率</th>
                   <th class="num">換手流動率</th>
@@ -639,6 +713,7 @@
                   <th>班級</th>
                   <th class="num">已選 / 上限</th>
                   <th class="num">選取率</th>
+                  <th class="num">綜合退選率</th>
                   <th class="num">自高點退選率</th>
                 </tr>
               </thead>
@@ -667,6 +742,7 @@
                   <th>班級</th>
                   <th class="num">已選 / 上限</th>
                   <th class="num">選取率</th>
+                  <th class="num">綜合退選率</th>
                   <th class="num">退選率</th>
                 </tr>
               </thead>
@@ -684,7 +760,7 @@
           <span>資料來源：<a href="https://nmsd.ncut.edu.tw/wbcmss/Query/HistoryCourseView" target="_blank" rel="noopener noreferrer">國立勤益科技大學 歷年開課查詢系統</a>（非官方公開統計整理，實際開課與選課資格請以學校教務系統公告為準）</span>
         </div>
         <div class="footer-col footer-right">
-          <span>口徑說明：選取率 = 已選人數 / 人數上限；各學期退選率僅於該單一學期內獨立計算，跨學期對比以各自均值比較。</span>
+          <span>口徑說明：選取率 = 已選人數 / 人數上限；綜合退選率 = 貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)，群組採高點人數加權；各學期退選率僅於該單一學期內獨立計算，跨學期對比以各自均值比較。</span>
         </div>
       </div>
     </footer>

@@ -65,7 +65,10 @@ def test_build_static_site_and_checkpoint(tmp_path: Path) -> None:
     assert sem_json["semesters"][0]["schyy"] == "115"
 
     bundle = json.loads((out_dir / "data" / "115-1" / "bundle.json").read_text(encoding="utf-8"))
+    assert "composite_drop_prior" in bundle
     assert len(bundle["courses"]) == 1
+    assert "composite_drop_rate" in bundle["courses"][0]
+    assert "raw_composite_drop_rate" in bundle["courses"][0]
     assert "department" in bundle["courses"][0]
     assert "grades" in bundle["courses"][0]
     assert "sections" in bundle["courses"][0]
@@ -74,4 +77,6 @@ def test_build_static_site_and_checkpoint(tmp_path: Path) -> None:
 
     csv_bytes = (out_dir / "data" / "115-1" / "courses.csv").read_bytes()
     assert csv_bytes.startswith(b"\xef\xbb\xbf")
-    assert "控制系統" in csv_bytes.decode("utf-8-sig")
+    csv_text = csv_bytes.decode("utf-8-sig")
+    assert "控制系統" in csv_text
+    assert "綜合退選率" in csv_text

@@ -18,6 +18,11 @@ from .db import (
 WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"]
 MAX_PERIOD = 14
 
+COMPOSITE_WEIGHT_DROP = 0.50
+COMPOSITE_WEIGHT_CUMULATIVE = 0.35
+COMPOSITE_WEIGHT_CHURN = 0.15
+COMPOSITE_PRIOR_STRENGTH = 15.0
+
 GRADE_ORDER = ["一年級", "二年級", "三年級", "四年級", "五年級", "不分年級"]
 SECTION_ORDER = ["甲班", "乙班", "丙班", "丁班", "戊班", "合班", "不分班"]
 SPECIFIC_SECTIONS = {"甲班", "乙班", "丙班", "丁班", "戊班", "合班"}
@@ -305,6 +310,99 @@ def classify_enrollment_status(
     return "normal"
 
 
+def _compute_raw_composite_drop_rate(
+    drop_rate: float | None,
+    cumulative_drop_rate: float | None,
+    churn_rate: float | None,
+) -> float | None:
+    """依固定權重 (50% 自高點、35% 累計、15% 換手截斷上限 100%) 計算原始綜合退選率。"""
+    parts: list[tuple[float, float]] = []
+    if drop_rate is not None:
+        parts.append((COMPOSITE_WEIGHT_DROP, float(drop_rate)))
+    if cumulative_drop_rate is not None:
+        parts.append((COMPOSITE_WEIGHT_CUMULATIVE, float(cumulative_drop_rate)))
+    if churn_rate is not None:
+        parts.append((COMPOSITE_WEIGHT_CHURN, min(float(churn_rate), 1.0)))
+    if not parts:
+        return None
+    total_weight = sum(w for w, _ in parts)
+    weighted_sum = sum(w * v for w, v in parts)
+    return round(weighted_sum / total_weight, 4)
+
+
+def _apply_bayesian_shrinkage(
+    raw_rate: float | None,
+    sample_size: int | float,
+    prior_rate: float | None,
+    prior_strength: float = COMPOSITE_PRIOR_STRENGTH,
+) -> float | None:
+    """以先驗均值對小樣本比率進行貝氏平滑收縮。"""
+    if raw_rate is None:
+        return None
+    if prior_rate is None:
+        return round(float(raw_rate), 4)
+    n = max(0.0, float(sample_size))
+    return round(
+        (n * float(raw_rate) + prior_strength * float(prior_rate)) / (n + prior_strength),
+        4,
+    )
+
+
+def compute_semester_composite_prior(metrics: list[dict[str, Any]]) -> float | None:
+    """計算單學期所有有效課程依高點人數加權之原始綜合退選率作為貝氏先驗均值。"""
+    valid = [
+        m
+        for m in metrics
+        if m.get("raw_composite_drop_rate") is not None and m.get("peak_registered", 0) > 0
+    ]
+    if not valid:
+        return None
+    total_peak = sum(int(m["peak_registered"]) for m in valid)
+    if total_peak <= 0:
+        return None
+    return round(
+        sum(int(m["peak_registered"]) * float(m["raw_composite_drop_rate"]) for m in valid)
+        / total_peak,
+        4,
+    )
+
+
+def apply_bayesian_composite_drop_rate(metrics: list[dict[str, Any]]) -> float | None:
+    """為學期內每門課程計算並寫入經貝氏平滑後之綜合退選率，回傳學期先驗均值。"""
+    prior = compute_semester_composite_prior(metrics)
+    for m in metrics:
+        m["composite_drop_rate"] = _apply_bayesian_shrinkage(
+            m.get("raw_composite_drop_rate"),
+            m.get("peak_registered", 0),
+            prior,
+        )
+    return prior
+
+
+def _compute_group_composite_drop_rate(
+    items: list[dict[str, Any]],
+    prior_rate: float | None,
+) -> tuple[float | None, float | None]:
+    """依高點人數加權彙總群組原始綜合退選率，並套用貝氏平滑，回傳 (raw, smoothed)。"""
+    valid = [
+        x
+        for x in items
+        if x.get("raw_composite_drop_rate") is not None and x.get("peak_registered", 0) > 0
+    ]
+    if not valid:
+        return None, None
+    total_peak = sum(int(x["peak_registered"]) for x in valid)
+    if total_peak <= 0:
+        return None, None
+    raw_group = round(
+        sum(int(x["peak_registered"]) * float(x["raw_composite_drop_rate"]) for x in valid)
+        / total_peak,
+        4,
+    )
+    smoothed = _apply_bayesian_shrinkage(raw_group, total_peak, prior_rate)
+    return raw_group, smoothed
+
+
 def compute_course_metrics(
     course: dict[str, Any],
     snapshots: list[dict[str, Any]],
@@ -387,6 +485,10 @@ def compute_course_metrics(
         if denom > 0:
             churn_rate = round((cumulative_adds + cumulative_drops) / denom, 4)
 
+    raw_composite_drop_rate = _compute_raw_composite_drop_rate(
+        drop_rate, cumulative_drop_rate, churn_rate
+    )
+
     department, grades, sections = parse_class_hierarchy(
         course.get("division_name", ""),
         course.get("class_name", ""),
@@ -441,6 +543,8 @@ def compute_course_metrics(
         "cumulative_drops": cumulative_drops,
         "cumulative_drop_rate": cumulative_drop_rate,
         "churn_rate": churn_rate,
+        "raw_composite_drop_rate": raw_composite_drop_rate,
+        "composite_drop_rate": raw_composite_drop_rate,
         "latest_captured_at": latest_snap["captured_at"] if latest_snap else course.get("last_seen_at"),
     }
 
@@ -548,6 +652,7 @@ def build_semester_metrics(
         compute_course_metrics(c, snaps_by_code.get(c["code"], []))
         for c in courses
     ]
+    apply_bayesian_composite_drop_rate(metrics)
     return metrics, runs, snaps_by_code
 
 
@@ -568,6 +673,7 @@ def compute_overview(
     all_metrics, runs, snaps_by_code = build_semester_metrics(
         db_path, schyy=schyy, smt=smt
     )
+    prior_rate = compute_semester_composite_prior(all_metrics)
     metrics = _filter_course_metrics(
         all_metrics,
         division=division,
@@ -599,6 +705,7 @@ def compute_overview(
         if m["drop_rate"] is not None and m["peak_registered"] >= 5
     ]
     avg_drop_rate = round(sum(drop_rates) / len(drop_rates), 4) if drop_rates else None
+    raw_comp_drop, comp_drop = _compute_group_composite_drop_rate(metrics, prior_rate)
 
     over_enrolled_courses = sum(
         1 for m in metrics if m["enrollment_status"] == "over_enrolled"
@@ -655,6 +762,7 @@ def compute_overview(
                 for x in g
                 if x["drop_rate"] is not None and x["peak_registered"] >= 5
             ]
+            g_raw_comp, g_comp = _compute_group_composite_drop_rate(g, prior_rate)
             rows.append(
                 {
                     "name": label,
@@ -668,6 +776,8 @@ def compute_overview(
                         if x["enrollment_status"] in ("full", "over_enrolled")
                     ),
                     "avg_drop_rate": round(sum(g_drs) / len(g_drs), 4) if g_drs else None,
+                    "composite_drop_rate": g_comp,
+                    "raw_composite_drop_rate": g_raw_comp,
                 }
             )
         rows.sort(key=lambda r: (-r["course_count"], -r["total_registered"]))
@@ -738,6 +848,9 @@ def compute_overview(
             "zero_courses": zero_courses,
             "snapshot_runs_count": len(runs),
             "avg_drop_rate": avg_drop_rate,
+            "composite_drop_rate": comp_drop,
+            "raw_composite_drop_rate": raw_comp_drop,
+            "composite_drop_prior": prior_rate,
             "total_cumulative_adds": sum(m["cumulative_adds"] for m in metrics),
             "total_cumulative_drops": sum(m["cumulative_drops"] for m in metrics),
             "latest_captured_at": runs[-1].get("finished_at") or runs[-1]["started_at"]
@@ -804,6 +917,8 @@ def query_courses(
         "drop_rate",
         "cumulative_drop_rate",
         "churn_rate",
+        "composite_drop_rate",
+        "raw_composite_drop_rate",
         "net_change",
         "last_delta",
         "drop_from_peak",
@@ -847,17 +962,16 @@ def get_course_history(
     code: str,
 ) -> dict[str, Any] | None:
     """取得單一課程完整指標與所有歷史快照點。"""
-    courses, snaps, _ = load_semester_courses_and_snapshots(
+    metrics_list, _, snaps_by_code = build_semester_metrics(
         db_path, schyy=schyy, smt=smt
     )
-    course = next((c for c in courses if c["code"] == code), None)
-    if course is None:
+    metrics = next((m for m in metrics_list if m["code"] == code), None)
+    if metrics is None:
         return None
     course_snaps = sorted(
-        [s for s in snaps if s["code"] == code],
+        snaps_by_code.get(code, []),
         key=lambda s: (s["captured_at"], s.get("id", 0)),
     )
-    metrics = compute_course_metrics(course, course_snaps)
     return {
         "course": metrics,
         "history": [
@@ -887,6 +1001,7 @@ def compute_rankings(
 ) -> dict[str, Any]:
     """產生各類熱門、退選、換手、超收、停開風險與教師排行榜。"""
     metrics, _, _ = build_semester_metrics(db_path, schyy=schyy, smt=smt)
+    prior_rate = compute_semester_composite_prior(metrics)
     limit = max(5, min(100, int(limit)))
 
     most_over_enrolled = sorted(
@@ -901,6 +1016,20 @@ def compute_rankings(
     most_popular = sorted(
         metrics,
         key=lambda m: (-m["registered"], -(m["fill_rate"] or 0.0)),
+    )[:limit]
+
+    highest_composite_drop_rate = sorted(
+        [
+            m
+            for m in metrics
+            if m["composite_drop_rate"] is not None
+            and (m.get("raw_composite_drop_rate") or 0.0) > 0
+        ],
+        key=lambda m: (
+            -(m["composite_drop_rate"] or 0.0),
+            -m["drop_from_peak"],
+            -m["peak_registered"],
+        ),
     )[:limit]
 
     highest_drop_rate = sorted(
@@ -948,6 +1077,7 @@ def compute_rankings(
             for x in items
             if x["drop_rate"] is not None and x["peak_registered"] >= 5
         ]
+        t_raw_comp, t_comp = _compute_group_composite_drop_rate(items, prior_rate)
         teacher_rows.append(
             {
                 "teacher": name,
@@ -955,6 +1085,8 @@ def compute_rankings(
                 "total_registered": sum(x["registered"] for x in items),
                 "avg_fill_rate": round(sum(frs) / len(frs), 4) if frs else None,
                 "avg_drop_rate": round(sum(drs) / len(drs), 4) if drs else None,
+                "composite_drop_rate": t_comp,
+                "raw_composite_drop_rate": t_raw_comp,
                 "over_enrolled_count": sum(
                     1 for x in items if x["enrollment_status"] == "over_enrolled"
                 ),
@@ -967,6 +1099,7 @@ def compute_rankings(
         "smt": smt,
         "most_over_enrolled": most_over_enrolled,
         "most_popular": most_popular,
+        "highest_composite_drop_rate": highest_composite_drop_rate,
         "highest_drop_rate": highest_drop_rate,
         "highest_churn": highest_churn,
         "latest_movers_up": latest_movers_up,
@@ -984,7 +1117,11 @@ def _split_teachers(raw_teacher: str) -> list[str]:
     return [t.strip() for t in re.split(r"[,、/]+", text) if t.strip()]
 
 
-def _summarize_drop_group(items: list[dict[str, Any]]) -> dict[str, Any]:
+def _summarize_drop_group(
+    items: list[dict[str, Any]],
+    *,
+    prior_rate: float | None = None,
+) -> dict[str, Any]:
     """彙總同組單學期課程之選取與退選數據。"""
     capped = [x for x in items if x["cap"] is not None and x["cap"] > 0]
     frs = [x["fill_rate"] for x in capped if x["fill_rate"] is not None]
@@ -1015,6 +1152,9 @@ def _summarize_drop_group(items: list[dict[str, Any]]) -> dict[str, Any]:
         if (multi and multi_cap > 0)
         else None
     )
+    raw_composite_drop_rate, composite_drop_rate = _compute_group_composite_drop_rate(
+        items, prior_rate
+    )
 
     return {
         "course_count": len(items),
@@ -1028,6 +1168,8 @@ def _summarize_drop_group(items: list[dict[str, Any]]) -> dict[str, Any]:
         "cumulative_drops": multi_drops,
         "cumulative_drop_rate": cumulative_drop_rate,
         "churn_rate": churn_rate,
+        "raw_composite_drop_rate": raw_composite_drop_rate,
+        "composite_drop_rate": composite_drop_rate,
         "avg_fill_rate": round(sum(frs) / len(frs), 4) if frs else None,
         "max_snapshot_count": max((x["snapshot_count"] for x in items), default=0),
     }
@@ -1051,6 +1193,7 @@ def compute_drop_analysis(
     metrics, runs, snaps_by_code = build_semester_metrics(
         db_path, schyy=schyy, smt=smt
     )
+    prior_rate = compute_semester_composite_prior(metrics)
     hierarchy_opts = build_class_hierarchy_options(metrics)
     all_class_names = sorted(
         {m["class_name"].strip() for m in metrics if (m.get("class_name") or "").strip()}
@@ -1107,7 +1250,7 @@ def compute_drop_analysis(
                 continue
         filtered.append(m)
 
-    summary = _summarize_drop_group(filtered)
+    summary = _summarize_drop_group(filtered, prior_rate=prior_rate)
     summary["snapshot_runs_count"] = len(runs)
 
     # 依（科目, 授課教師）分組彙總
@@ -1121,7 +1264,7 @@ def compute_drop_analysis(
 
     group_rows: list[dict[str, Any]] = []
     for (g_subj, g_tch), items in grouped.items():
-        agg = _summarize_drop_group(items)
+        agg = _summarize_drop_group(items, prior_rate=prior_rate)
         group_rows.append(
             {
                 "subject": g_subj,
@@ -1133,7 +1276,8 @@ def compute_drop_analysis(
 
     group_rows.sort(
         key=lambda r: (
-            0 if r["drop_rate"] is not None else 1,
+            0 if r["composite_drop_rate"] is not None else 1,
+            -(r["composite_drop_rate"] or 0.0),
             -(r["drop_rate"] or 0.0),
             -r["drop_from_peak"],
             -r["total_registered"],
@@ -1143,7 +1287,8 @@ def compute_drop_analysis(
     filtered_sorted = sorted(
         filtered,
         key=lambda m: (
-            0 if m["drop_rate"] is not None else 1,
+            0 if m["composite_drop_rate"] is not None else 1,
+            -(m["composite_drop_rate"] or 0.0),
             -(m["drop_rate"] or 0.0),
             -m["drop_from_peak"],
             -m["registered"],
@@ -1309,6 +1454,7 @@ def compute_historical_trends(
             for m in metrics
             if m["drop_rate"] is not None and m["peak_registered"] >= 5
         ]
+        prior_rate = compute_semester_composite_prior(metrics)
         semester_summaries.append(
             {
                 "schyy": schyy,
@@ -1319,6 +1465,7 @@ def compute_historical_trends(
                 "total_capacity": sum(m["cap"] for m in capped),
                 "avg_fill_rate": round(sum(frs) / len(frs), 4) if frs else None,
                 "avg_drop_rate": round(sum(drs) / len(drs), 4) if drs else None,
+                "composite_drop_rate": prior_rate,
                 "over_enrolled_count": sum(
                     1 for m in metrics if m["enrollment_status"] == "over_enrolled"
                 ),
@@ -1374,6 +1521,7 @@ def compute_semester_comparison(
     )
 
     sem_data: dict[tuple[str, str], tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+    sem_prior: dict[tuple[str, str], float | None] = {}
     all_subjects_set: set[str] = set()
     all_teachers_set: set[str] = set()
     subj_to_teachers: dict[str, set[str]] = defaultdict(set)
@@ -1383,6 +1531,7 @@ def compute_semester_comparison(
         key = (sem["schyy"], sem["smt"])
         metrics, runs, _ = build_semester_metrics(db_path, schyy=sem["schyy"], smt=sem["smt"])
         sem_data[key] = (metrics, runs)
+        sem_prior[key] = compute_semester_composite_prior(metrics)
         for m in metrics:
             subj = (m.get("title_zh") or "").strip()
             if subj:
@@ -1417,7 +1566,7 @@ def compute_semester_comparison(
     def _summarize_sem(key: tuple[str, str], is_base: bool) -> dict[str, Any]:
         metrics, runs = sem_data.get(key, ([], []))
         filtered = _filter_sem(metrics)
-        agg = _summarize_drop_group(filtered)
+        agg = _summarize_drop_group(filtered, prior_rate=sem_prior.get(key))
         overall_fill = (
             round(
                 sum(x["registered"] for x in filtered if x["cap"] is not None and x["cap"] > 0)
@@ -1444,6 +1593,8 @@ def compute_semester_comparison(
             "cumulative_drops": agg["cumulative_drops"],
             "cumulative_drop_rate": agg["cumulative_drop_rate"],
             "churn_rate": agg["churn_rate"],
+            "raw_composite_drop_rate": agg["raw_composite_drop_rate"],
+            "composite_drop_rate": agg["composite_drop_rate"],
             "over_enrolled_count": sum(
                 1 for x in filtered if x["enrollment_status"] == "over_enrolled"
             ),
@@ -1492,6 +1643,7 @@ def compute_semester_comparison(
         avg_overall_fill = _mean_or_none([x["overall_fill_rate"] for x in compare_raw_list])
         avg_drop = _mean_or_none([x["drop_rate"] for x in compare_raw_list])
         avg_cum_drop = _mean_or_none([x["cumulative_drop_rate"] for x in compare_raw_list])
+        avg_comp_drop = _mean_or_none([x["composite_drop_rate"] for x in compare_raw_list])
         avg_churn = _mean_or_none([x["churn_rate"] for x in compare_raw_list])
         avg_over = _mean_or_none([x["over_enrolled_count"] for x in compare_raw_list])
         avg_under = _mean_or_none([x["under_minimum_count"] for x in compare_raw_list])
@@ -1506,6 +1658,7 @@ def compute_semester_comparison(
             "avg_fill_rate": avg_fill,
             "avg_drop_rate": avg_drop,
             "avg_cumulative_drop_rate": avg_cum_drop,
+            "avg_composite_drop_rate": avg_comp_drop,
             "avg_churn_rate": avg_churn,
             "avg_over_enrolled_count": round(avg_over, 1) if avg_over is not None else 0.0,
             "avg_under_minimum_count": round(avg_under, 1) if avg_under is not None else 0.0,
@@ -1525,6 +1678,9 @@ def compute_semester_comparison(
             "drop_rate_diff": _diff_or_none(base_raw["drop_rate"], avg_drop, 4),
             "cumulative_drop_rate_diff": _diff_or_none(
                 base_raw["cumulative_drop_rate"], avg_cum_drop, 4
+            ),
+            "composite_drop_rate_diff": _diff_or_none(
+                base_raw["composite_drop_rate"], avg_comp_drop, 4
             ),
             "churn_rate_diff": _diff_or_none(base_raw["churn_rate"], avg_churn, 4),
             "over_enrolled_diff": _diff_or_none(base_raw["over_enrolled_count"], avg_over, 1),
@@ -1624,6 +1780,8 @@ def export_courses_csv(
         "累計退選人次",
         "累計退選率",
         "換手流動率",
+        "綜合退選率",
+        "原始綜合退選率",
         "最新快照時間",
         "備註",
     ]
@@ -1668,6 +1826,12 @@ def export_courses_csv(
                 if m["cumulative_drop_rate"] is not None
                 else "",
                 f"{m['churn_rate'] * 100:.2f}%" if m["churn_rate"] is not None else "",
+                f"{m['composite_drop_rate'] * 100:.2f}%"
+                if m.get("composite_drop_rate") is not None
+                else "",
+                f"{m['raw_composite_drop_rate'] * 100:.2f}%"
+                if m.get("raw_composite_drop_rate") is not None
+                else "",
                 m["latest_captured_at"] or "",
                 m["note"],
             ]

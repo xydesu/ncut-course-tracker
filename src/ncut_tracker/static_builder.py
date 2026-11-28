@@ -12,6 +12,7 @@ from typing import Any
 
 from .analytics import (
     build_semester_metrics,
+    compute_semester_composite_prior,
     export_courses_csv,
     export_courses_json,
 )
@@ -128,6 +129,7 @@ def build_static_site(
         bundle = {
             "schyy": schyy,
             "smt": smt,
+            "composite_drop_prior": compute_semester_composite_prior(metrics),
             "runs": runs_summary,
             "courses": metrics,
             "histories": dict(histories),
