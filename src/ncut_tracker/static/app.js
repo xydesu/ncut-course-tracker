@@ -27,8 +27,8 @@
 
   const state = {
     semesters: [],
-    currentSchyy: "115",
-    currentSmt: "1",
+    currentSchyy: "",
+    currentSmt: "",
     activeTab: "overview",
     coursePage: 1,
     classFilter: loadSavedClassFilter(),
@@ -844,8 +844,8 @@
     if (state.semesters.length === 0) {
       $("emptyOnboarding").classList.remove("hidden");
       const opt = document.createElement("option");
-      opt.value = `${state.currentSchyy}:${state.currentSmt}`;
-      opt.textContent = `${state.currentSchyy} 學年度${SMT_LABELS[state.currentSmt] || ""}（尚無資料）`;
+      opt.value = "";
+      opt.textContent = "尚無已收錄學期";
       sel.appendChild(opt);
       pill.textContent = "尚無資料";
       return;
@@ -858,9 +858,11 @@
       opt.textContent = `${s.schyy} 學年度 ${SMT_LABELS[s.smt] || s.smt}（${s.course_count} 門 / ${s.run_count} 次觀測）`;
       sel.appendChild(opt);
     }
-    const desired = `${state.currentSchyy}:${state.currentSmt}`;
+    const desired =
+      state.currentSchyy && state.currentSmt ? `${state.currentSchyy}:${state.currentSmt}` : "";
     const selectedSem =
-      state.semesters.find((s) => `${s.schyy}:${s.smt}` === desired) || state.semesters[0];
+      (desired && state.semesters.find((s) => `${s.schyy}:${s.smt}` === desired)) ||
+      state.semesters[0];
     state.currentSchyy = selectedSem.schyy;
     state.currentSmt = selectedSem.smt;
     sel.value = `${selectedSem.schyy}:${selectedSem.smt}`;

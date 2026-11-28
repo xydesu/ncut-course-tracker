@@ -16,9 +16,17 @@ from .config import DEFAULT_USER_AGENT, HISTORY_COURSE_URL, NCUT_BASE_URL, creat
 
 ProgressCallback = Callable[[int, int, int, str], Awaitable[None] | None]
 
+AUTO_TOKEN = "auto"
+REGULAR_SMTS: tuple[str, ...] = ("2", "1")
+
 _DIVISION_MARKER_RE = re.compile(
     r"\(([^()]*(?:日間部|進修部|碩士班|博士班|專修班|學程|大學|選課|二專|四技|二技)[^()]*(?:\([^()]+\))?)\)"
 )
+
+
+def is_auto_value(value: str | None) -> bool:
+    """判斷參數值是否代表自動偵測最新學年度／學期。"""
+    return value is None or not str(value).strip() or str(value).strip().lower() == AUTO_TOKEN
 
 
 def _clean_text(text: str | None) -> str:
@@ -80,10 +88,23 @@ def parse_metadata(html: str) -> dict[str, Any]:
                 items.append({"value": val, "label": label})
         return items
 
+    def _read_selected(name: str) -> str:
+        sel = soup.find("select", attrs={"name": name})
+        if sel is None:
+            return ""
+        for opt in sel.find_all("option"):
+            if opt.has_attr("selected"):
+                val = (opt.get("value") or "").strip()
+                if val:
+                    return val
+        return ""
+
     schyy_list = _read_select("schyy")
     smt_list = _read_select("smt")
     divis_list = _read_select("divis")
     coursetype_list = _read_select("coursetype")
+    default_schyy = _read_selected("schyy")
+    default_smt = _read_selected("smt")
 
     dptcd_sets: dict[str, dict[str, str]] = {}
     m_dpt = re.search(r"var\s+dptcdSets\s*=\s*(\{.*?\});", html, re.S)
@@ -101,6 +122,8 @@ def parse_metadata(html: str) -> dict[str, Any]:
         "divis": divis_list,
         "coursetype": coursetype_list,
         "dptcd_sets": dptcd_sets,
+        "default_schyy": default_schyy,
+        "default_smt": default_smt,
     }
 
 
@@ -360,6 +383,102 @@ async def fetch_metadata() -> dict[str, Any]:
         resp = await client.get(HISTORY_COURSE_URL)
         resp.raise_for_status()
         return parse_metadata(resp.text)
+
+
+def build_latest_semester_candidates(
+    metadata: dict[str, Any],
+    *,
+    schyy: str = AUTO_TOKEN,
+    smt: str = AUTO_TOKEN,
+    regular_smts: tuple[str, ...] = REGULAR_SMTS,
+    max_years: int = 6,
+) -> list[tuple[str, str]]:
+    """依學年度由新至舊、正規學期（下->上）順序產生待探測清單。"""
+    default_schyy = str(metadata.get("default_schyy") or "").strip()
+
+    if not is_auto_value(schyy):
+        year_candidates = [str(schyy).strip()]
+    else:
+        int_years: dict[int, str] = {}
+        for item in metadata.get("schyy", []):
+            raw_val = str(item.get("value") or "").strip()
+            if not raw_val:
+                continue
+            try:
+                y_num = int(raw_val)
+            except ValueError:
+                continue
+            if y_num not in int_years:
+                int_years[y_num] = raw_val
+
+        sorted_years = [int_years[k] for k in sorted(int_years.keys(), reverse=True)]
+        if sorted_years:
+            limit = max(1, max_years)
+            if default_schyy:
+                try:
+                    default_num = int(default_schyy)
+                except ValueError:
+                    default_num = None
+                if default_num is not None and default_num in int_years:
+                    def_idx = sorted_years.index(int_years[default_num])
+                    limit = max(limit, def_idx + 1)
+            year_candidates = sorted_years[:limit]
+        elif default_schyy:
+            year_candidates = [default_schyy]
+        else:
+            year_candidates = []
+
+    if not is_auto_value(smt):
+        smt_candidates = [str(smt).strip()]
+    else:
+        avail_smts = {
+            str(item.get("value") or "").strip()
+            for item in metadata.get("smt", [])
+            if str(item.get("value") or "").strip()
+        }
+        if avail_smts:
+            filtered = [s for s in regular_smts if s in avail_smts]
+            smt_candidates = filtered if filtered else list(regular_smts)
+        else:
+            smt_candidates = list(regular_smts)
+
+    candidates: list[tuple[str, str]] = []
+    for y in year_candidates:
+        for s in smt_candidates:
+            candidates.append((y, s))
+    return candidates
+
+
+async def resolve_target_semester(
+    *,
+    schyy: str = AUTO_TOKEN,
+    smt: str = AUTO_TOKEN,
+    metadata: dict[str, Any] | None = None,
+    probe_fn: Callable[[str, str], Awaitable[bool]] | None = None,
+) -> tuple[str, str, dict[str, Any] | None]:
+    """解析目標學年度與學期；遇 auto 時自最新年度往回探測實際已開課之正規學期。"""
+    if not is_auto_value(schyy) and not is_auto_value(smt):
+        return str(schyy).strip(), str(smt).strip(), metadata
+
+    if metadata is None:
+        metadata = await fetch_metadata()
+
+    candidates = build_latest_semester_candidates(metadata, schyy=schyy, smt=smt)
+    if not candidates:
+        raise RuntimeError("無法從 NCUT 網站取得可用的學年度與學期清單")
+
+    if probe_fn is not None:
+        for cand_y, cand_s in candidates:
+            if await probe_fn(cand_y, cand_s):
+                return cand_y, cand_s, metadata
+    else:
+        async with _build_async_client() as client:
+            for cand_y, cand_s in candidates:
+                html = await _open_session_and_post(client, schyy=cand_y, smt=cand_s)
+                if not has_no_data_message(html) and len(parse_course_table(html)) > 0:
+                    return cand_y, cand_s, metadata
+
+    raise RuntimeError(f"無法在 NCUT 網站偵測到已開課之學期（已檢查 {len(candidates)} 個候選）")
 
 
 async def _notify_progress(

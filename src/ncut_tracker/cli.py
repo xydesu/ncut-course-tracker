@@ -20,7 +20,7 @@ from .db import (
     save_site_metadata,
     update_scrape_run_progress,
 )
-from .scraper import fetch_metadata, scrape_semester
+from .scraper import fetch_metadata, is_auto_value, resolve_target_semester, scrape_semester
 from .static_builder import build_static_site, checkpoint_sqlite
 
 
@@ -33,12 +33,33 @@ def _configure_stdio_utf8() -> None:
 
 async def _run_cli_scrape(args: argparse.Namespace) -> int:
     db_path = init_db(args.db)
-    print(f"[START] 目標學期 {args.schyy}-{args.smt}，資料庫: {db_path}", flush=True)
+    need_auto = is_auto_value(args.schyy) or is_auto_value(args.smt)
 
     meta = None
-    if args.divis or args.dptcd:
-        print("[INFO] 正在載入 NCUT 學制與系所對照表...", flush=True)
-        meta = save_site_metadata(db_path, await fetch_metadata())
+    if need_auto:
+        print(
+            f"[INFO] 正在偵測 NCUT 最新已開課學年度／學期（設定: {args.schyy}-{args.smt}）...",
+            flush=True,
+        )
+        try:
+            resolved_schyy, resolved_smt, meta = await resolve_target_semester(
+                schyy=args.schyy,
+                smt=args.smt,
+            )
+        except Exception as exc:
+            print(f"[ERROR] 自動偵測最新學期失敗: {exc}", file=sys.stderr, flush=True)
+            return 1
+        if meta is not None:
+            meta = save_site_metadata(db_path, meta)
+        print(f"[INFO] 自動偵測目標學期：{resolved_schyy}-{resolved_smt}", flush=True)
+    else:
+        resolved_schyy = str(args.schyy).strip()
+        resolved_smt = str(args.smt).strip()
+        if args.divis or args.dptcd:
+            print("[INFO] 正在載入 NCUT 學制與系所對照表...", flush=True)
+            meta = save_site_metadata(db_path, await fetch_metadata())
+
+    print(f"[START] 目標學期 {resolved_schyy}-{resolved_smt}，資料庫: {db_path}", flush=True)
 
     if args.dptcd:
         scope_type = "dptcd"
@@ -52,8 +73,8 @@ async def _run_cli_scrape(args: argparse.Namespace) -> int:
 
     run_id = create_scrape_run(
         db_path,
-        schyy=args.schyy,
-        smt=args.smt,
+        schyy=resolved_schyy,
+        smt=resolved_smt,
         scope_type=scope_type,
         scope_value=scope_value,
     )
@@ -74,8 +95,8 @@ async def _run_cli_scrape(args: argparse.Namespace) -> int:
 
     try:
         res = await scrape_semester(
-            schyy=args.schyy,
-            smt=args.smt,
+            schyy=resolved_schyy,
+            smt=resolved_smt,
             scope_type=scope_type,
             scope_value=scope_value,
             concurrency=args.concurrency,
@@ -85,8 +106,8 @@ async def _run_cli_scrape(args: argparse.Namespace) -> int:
         saved = save_scraped_courses(
             db_path,
             run_id=run_id,
-            schyy=args.schyy,
-            smt=args.smt,
+            schyy=resolved_schyy,
+            smt=resolved_smt,
             courses=res.courses,
         )
         finish_scrape_run(
@@ -145,8 +166,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--db", default=None, help="SQLite 資料庫路徑")
 
     p_scrape = sub.add_parser("scrape", help="立即抓取指定學期開課人數快照")
-    p_scrape.add_argument("--schyy", required=True, help="學年度（例如 115）")
-    p_scrape.add_argument("--smt", required=True, help="學期（1=上, 2=下, 3=暑修一, 4=暑修二）")
+    p_scrape.add_argument(
+        "--schyy",
+        default="auto",
+        help="學年度（例如 115，預設 auto 自動偵測最新已開課學年度）",
+    )
+    p_scrape.add_argument(
+        "--smt",
+        default="auto",
+        help="學期（1=上, 2=下, 3=暑修一, 4=暑修二，預設 auto 自動偵測最新正規學期）",
+    )
     p_scrape.add_argument("--divis", default="", help="指定學制代碼（例如 3=四技日間部）")
     p_scrape.add_argument("--dptcd", default="", help="指定系所代碼（逗號分隔，例如 3130）")
     p_scrape.add_argument("--concurrency", type=int, default=4, help="併發 Session 數（1-8）")

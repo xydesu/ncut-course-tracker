@@ -12,13 +12,13 @@ on:
         type: boolean
         default: true
       schyy:
-        description: "學年度（例如 115）"
+        description: "學年度（auto=自動偵測最新已開課學年度，或手動輸入例如 115）"
         type: string
-        default: "115"
+        default: "auto"
       smt:
-        description: "學期（1=上, 2=下, 3=暑修一, 4=暑修二）"
+        description: "學期（auto=自動偵測最新正規學期；1=上, 2=下, 3=暑修一, 4=暑修二）"
         type: string
-        default: "1"
+        default: "auto"
       scope_type:
         description: "抓取範圍"
         type: choice
@@ -90,8 +90,8 @@ jobs:
           PYTHONUNBUFFERED: "1"
           PYTHONPATH: "${{ github.workspace }}/code/src"
         run: |
-          SCHYY="${{ inputs.schyy || '115' }}"
-          SMT="${{ inputs.smt || '1' }}"
+          SCHYY="${{ inputs.schyy || 'auto' }}"
+          SMT="${{ inputs.smt || 'auto' }}"
           SCOPE_TYPE="${{ inputs.scope_type || 'all' }}"
           SCOPE_VALUE="${{ inputs.scope_value || '' }}"
           CONC="${{ inputs.concurrency || '4' }}"

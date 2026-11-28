@@ -11,6 +11,7 @@
   - **自高點退選率**：`(歷史最高人數 - 最新人數) / 歷史最高人數`（累積至少 2 次快照後啟用）
   - **累計退選率**：`累計減少人次 / (初始人數 + 累計增加人次)`
   - **換手流動率**：`(累計增加人次 + 累計減少人次) / 人數基準`
+  - **綜合退選率（貝氏平滑）**：整合「自高點退選率（50%）+ 累計退選率（35%）+ 換手流動率（上限截斷 100%，15%）」，並以該學期人數加權均值為先驗進行貝氏平滑（先驗權重 $m = 15$）以抑制小班樣本波動；群組與排行彙總採高點人數加權。
   - **其他指標**：超收人數、剩餘名額、男女比例、停開風險預警（低於下限）、教師授課人氣排行、`7 × 14` 上課時段熱力圖與跨學年度歷年比較。
 - **本機互動式儀表板與報表匯出**：提供 6 大分析分頁與單課歷史折線圖，並支援一鍵匯出含 UTF-8 BOM 的 `.csv`（可用 Excel 直接開啟）與結構化 `.json`。
 
@@ -28,6 +29,9 @@
 ## 命令列用法（CLI）
 
 ```powershell
+# 自動偵測最新已開課之正規學年度／學期並抓取全校課程（預設 --schyy auto --smt auto）
+.\.venv\Scripts\python.exe -m ncut_tracker.cli scrape --concurrency 4
+
 # 立即抓取 115 學年度上學期指定系所（例如 3130 電子工程系）
 .\.venv\Scripts\python.exe -m ncut_tracker.cli scrape --schyy 115 --smt 1 --dptcd 3130
 
@@ -52,7 +56,7 @@
 專案內建兩份 GitHub Actions 工作流程：
 
 - [ci.yml](.github/workflows/ci.yml)：於 `main` 分支 push 或 pull request 時執行語法編譯檢查與 `pytest`。
-- [scrape-and-deploy.yml](.github/workflows/scrape-and-deploy.yml)：每日凌晨 03:00（UTC+8，即 UTC `0 19 * * *`）定時抓取 NCUT 課程資料，將更新後的 SQLite 資料庫以單一最新快照保存於獨立 `data` 分支（避免二進位歷史膨脹），並透過 `build-site` 指令輸出純靜態資源包部署至 GitHub Pages（亦支援 `workflow_dispatch` 手動指定學期與範圍）。
+- [scrape-and-deploy.yml](.github/workflows/scrape-and-deploy.yml)：每日凌晨 03:00（UTC+8，即 UTC `0 19 * * *`）自動偵測最新已開課之正規學年度／學期（略過尚未開課的未來學年度，保留舊學期歷史資料）並定時抓取 NCUT 課程資料，將更新後的 SQLite 資料庫以單一最新快照保存於獨立 `data` 分支（避免二進位歷史膨脹），並透過 `build-site` 指令輸出純靜態資源包部署至 GitHub Pages（亦支援 `workflow_dispatch` 手動指定學期或使用 `auto`）。
 
 本機手動建置靜態站點：
 

@@ -18,7 +18,7 @@ from .db import (
     save_site_metadata,
     update_scrape_run_progress,
 )
-from .scraper import fetch_metadata, scrape_semester
+from .scraper import fetch_metadata, is_auto_value, resolve_target_semester, scrape_semester
 
 
 class TrackerScheduler:
@@ -154,7 +154,11 @@ class TrackerScheduler:
         async with self._lock:
             self._pending_targets = list(targets)
             try:
-                meta = get_site_metadata(self.db_path)
+                uses_auto = any(
+                    is_auto_value(t.get("schyy")) or is_auto_value(t.get("smt"))
+                    for t in targets
+                )
+                meta = None if uses_auto else get_site_metadata(self.db_path)
                 if meta is None:
                     try:
                         meta = save_site_metadata(self.db_path, await fetch_metadata())
@@ -176,8 +180,24 @@ class TrackerScheduler:
         concurrency: int,
         meta: dict[str, Any] | None,
     ) -> None:
-        schyy = str(target["schyy"])
-        smt = str(target["smt"])
+        raw_schyy = str(target.get("schyy", "auto"))
+        raw_smt = str(target.get("smt", "auto"))
+        if is_auto_value(raw_schyy) or is_auto_value(raw_smt):
+            try:
+                schyy, smt, resolved_meta = await resolve_target_semester(
+                    schyy=raw_schyy,
+                    smt=raw_smt,
+                    metadata=meta,
+                )
+                if resolved_meta is not None:
+                    meta = resolved_meta
+            except Exception as exc:
+                self._last_error = str(exc)
+                return
+        else:
+            schyy = raw_schyy.strip()
+            smt = raw_smt.strip()
+
         scope_type = str(target.get("scope_type", "all"))
         scope_value = str(target.get("scope_value", ""))
 

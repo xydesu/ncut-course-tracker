@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS site_metadata (
 """
 
 DEFAULT_TARGETS = [
-    {"schyy": "115", "smt": "1", "scope_type": "all", "scope_value": ""}
+    {"schyy": "auto", "smt": "auto", "scope_type": "all", "scope_value": ""}
 ]
 
 
@@ -472,7 +472,7 @@ def get_available_semesters(db_path: str | Path | None = None) -> list[dict[str,
             LEFT JOIN course_snapshots s
                 ON s.schyy = c.schyy AND s.smt = c.smt AND s.code = c.code
             GROUP BY c.schyy, c.smt
-            ORDER BY CAST(c.schyy AS INTEGER) DESC, CAST(c.smt AS INTEGER) ASC
+            ORDER BY CAST(c.schyy AS INTEGER) DESC, CAST(c.smt AS INTEGER) DESC
             """
         ).fetchall()
     return [dict(r) for r in rows]

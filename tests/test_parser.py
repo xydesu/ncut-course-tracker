@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+
+import pytest
+
 from ncut_tracker.scraper import (
+    build_latest_semester_candidates,
     extract_verification_token,
     has_no_data_message,
+    is_auto_value,
     parse_course_table,
     parse_last_page,
     parse_metadata,
+    resolve_target_semester,
     split_title_and_division,
 )
 
@@ -141,3 +148,135 @@ def test_parse_course_table_and_pagination() -> None:
 def test_parse_no_data() -> None:
     assert has_no_data_message(NO_DATA_HTML) is True
     assert parse_course_table(NO_DATA_HTML) == []
+
+
+def test_parse_metadata_selected_defaults() -> None:
+    html = """
+    <form>
+      <select name="schyy">
+        <option value="114">114</option>
+        <option value="115" selected="selected">115</option>
+        <option value="116">116</option>
+      </select>
+      <select name="smt">
+        <option value="1" selected>上學期</option>
+        <option value="2">下學期</option>
+        <option value="3">暑修一</option>
+        <option value="4">暑修二</option>
+      </select>
+    </form>
+    """
+    meta = parse_metadata(html)
+    assert meta["default_schyy"] == "115"
+    assert meta["default_smt"] == "1"
+
+
+def test_is_auto_value_and_build_candidates() -> None:
+    assert is_auto_value("auto") is True
+    assert is_auto_value(" AUTO ") is True
+    assert is_auto_value("") is True
+    assert is_auto_value(None) is True
+    assert is_auto_value("115") is False
+
+    meta = {
+        "schyy": [
+            {"value": "113", "label": "113"},
+            {"value": "114", "label": "114"},
+            {"value": "115", "label": "115"},
+            {"value": "116", "label": "116"},
+        ],
+        "smt": [
+            {"value": "1", "label": "上學期"},
+            {"value": "2", "label": "下學期"},
+            {"value": "3", "label": "暑修一"},
+            {"value": "4", "label": "暑修二"},
+        ],
+        "default_schyy": "115",
+        "default_smt": "1",
+    }
+    assert build_latest_semester_candidates(meta) == [
+        ("116", "2"),
+        ("116", "1"),
+        ("115", "2"),
+        ("115", "1"),
+        ("114", "2"),
+        ("114", "1"),
+        ("113", "2"),
+        ("113", "1"),
+    ]
+    assert build_latest_semester_candidates(meta, schyy="115", smt="auto") == [
+        ("115", "2"),
+        ("115", "1"),
+    ]
+    assert build_latest_semester_candidates(meta, schyy="auto", smt="1") == [
+        ("116", "1"),
+        ("115", "1"),
+        ("114", "1"),
+        ("113", "1"),
+    ]
+
+
+def test_resolve_target_semester() -> None:
+    meta = {
+        "schyy": [
+            {"value": "114", "label": "114"},
+            {"value": "115", "label": "115"},
+            {"value": "116", "label": "116"},
+        ],
+        "smt": [
+            {"value": "1", "label": "上學期"},
+            {"value": "2", "label": "下學期"},
+            {"value": "3", "label": "暑修一"},
+        ],
+        "default_schyy": "115",
+        "default_smt": "1",
+    }
+
+    async def _run_cases() -> None:
+        # 116 與 115-2 尚無資料，115-1 有資料 -> 回傳 115-1
+        seen: list[tuple[str, str]] = []
+
+        async def probe_115_1(y: str, s: str) -> bool:
+            seen.append((y, s))
+            return (y, s) == ("115", "1")
+
+        y, s, _ = await resolve_target_semester(metadata=meta, probe_fn=probe_115_1)
+        assert (y, s) == ("115", "1")
+        assert seen == [("116", "2"), ("116", "1"), ("115", "2"), ("115", "1")]
+
+        # 即使 default_smt 為 1，若 115-2 已開課仍應優先取得 115-2
+        async def probe_115_2(y: str, s: str) -> bool:
+            return (y, s) in {("115", "2"), ("115", "1")}
+
+        y2, s2, _ = await resolve_target_semester(metadata=meta, probe_fn=probe_115_2)
+        assert (y2, s2) == ("115", "2")
+
+        # 116-1 開課後應立即偵測為 116-1
+        async def probe_116_1(y: str, s: str) -> bool:
+            return (y, s) in {("116", "1"), ("115", "2"), ("115", "1")}
+
+        y3, s3, _ = await resolve_target_semester(metadata=meta, probe_fn=probe_116_1)
+        assert (y3, s3) == ("116", "1")
+
+        # 明確指定學年度與學期時不應呼叫 probe_fn
+        called = False
+
+        async def probe_should_not_run(y: str, s: str) -> bool:
+            nonlocal called
+            called = True
+            return True
+
+        y4, s4, _ = await resolve_target_semester(
+            schyy="114", smt="2", metadata=meta, probe_fn=probe_should_not_run
+        )
+        assert (y4, s4) == ("114", "2")
+        assert called is False
+
+        # 全部無課應拋出 RuntimeError
+        async def probe_none(y: str, s: str) -> bool:
+            return False
+
+        with pytest.raises(RuntimeError):
+            await resolve_target_semester(metadata=meta, probe_fn=probe_none)
+
+    asyncio.run(_run_cases())

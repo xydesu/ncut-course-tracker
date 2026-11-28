@@ -37,8 +37,8 @@ from .scraper import fetch_metadata
 
 
 class ScrapeTarget(BaseModel):
-    schyy: str = Field(..., min_length=1, max_length=10)
-    smt: str = Field(..., min_length=1, max_length=4)
+    schyy: str = Field(default="auto", min_length=1, max_length=10)
+    smt: str = Field(default="auto", min_length=1, max_length=4)
     scope_type: str = Field(default="all", pattern="^(all|divis|dptcd)$")
     scope_value: str = Field(default="")
 

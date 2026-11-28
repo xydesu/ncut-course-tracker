@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from ncut_tracker import cli as cli_mod
+from ncut_tracker import scheduler as sched_mod
 from ncut_tracker.app import create_app
-from ncut_tracker.db import create_scrape_run, finish_scrape_run, init_db, save_scraped_courses
+from ncut_tracker.db import (
+    create_scrape_run,
+    finish_scrape_run,
+    get_available_semesters,
+    get_scrape_runs,
+    init_db,
+    save_scraped_courses,
+)
+from ncut_tracker.scraper import ScrapeResult
 
 
 def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
@@ -84,7 +95,7 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
 
         r_js = client.get("/static/app.js")
         assert r_js.status_code == 200
-        for token in ("classFilter", "syncAllCascadeGroups", "ncut_class_filter_v1"):
+        for token in ("classFilter", "syncAllCascadeGroups", "ncut_class_filter_v1", 'currentSchyy: ""'):
             assert token in r_js.text
         for old_state in ("state.dropDivision", "state.dropDepartment", "state.dropGrade", "state.dropSection"):
             assert old_state not in r_js.text
@@ -223,3 +234,93 @@ def test_admin_token_protection_when_configured(tmp_path: Path, monkeypatch) -> 
             client.get("/api/jobs/status", headers={"X-Admin-Token": "secret-token-123"}).status_code
             == 200
         )
+
+
+def test_available_semesters_ordering(tmp_path: Path) -> None:
+    db_path = tmp_path / "order_test.db"
+    init_db(db_path)
+
+    for y, s, code in [("114", "2", "A1"), ("115", "1", "B1"), ("115", "2", "C1"), ("116", "1", "D1")]:
+        rid = create_scrape_run(db_path, schyy=y, smt=s, scope_type="all")
+        save_scraped_courses(
+            db_path,
+            run_id=rid,
+            schyy=y,
+            smt=s,
+            captured_at="2026-09-01T10:00:00+08:00",
+            courses=[{"code": code, "title_zh": "測試課程", "raw_title": "測試課程", "registered": 10}],
+        )
+        finish_scrape_run(db_path, rid, status="completed", total_pages=1, completed_pages=1, courses_count=1)
+
+    sems = get_available_semesters(db_path)
+    assert [(x["schyy"], x["smt"]) for x in sems] == [
+        ("116", "1"),
+        ("115", "2"),
+        ("115", "1"),
+        ("114", "2"),
+    ]
+
+
+def test_scheduler_and_cli_auto_semester_resolution(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "auto_test.db"
+    init_db(db_path)
+
+    fake_meta = {
+        "schyy": [{"value": "115", "label": "115"}, {"value": "116", "label": "116"}],
+        "smt": [{"value": "1", "label": "上學期"}, {"value": "2", "label": "下學期"}],
+        "divis": [],
+        "coursetype": [],
+        "dptcd_sets": {},
+        "default_schyy": "116",
+        "default_smt": "1",
+    }
+
+    async def fake_fetch_metadata():
+        return fake_meta
+
+    async def fake_resolve_target_semester(*, schyy="auto", smt="auto", metadata=None, probe_fn=None):
+        return "116", "1", fake_meta
+
+    async def fake_scrape_semester(*, schyy, smt, **kwargs):
+        assert schyy == "116"
+        assert smt == "1"
+        return ScrapeResult(
+            courses=[{"code": "9001", "title_zh": "新學期課程", "raw_title": "新學期課程", "registered": 25}],
+            total_pages=1,
+            completed_pages=1,
+            cancelled=False,
+        )
+
+    monkeypatch.setattr(sched_mod, "fetch_metadata", fake_fetch_metadata)
+    monkeypatch.setattr(sched_mod, "resolve_target_semester", fake_resolve_target_semester)
+    monkeypatch.setattr(sched_mod, "scrape_semester", fake_scrape_semester)
+
+    scheduler = sched_mod.TrackerScheduler(db_path)
+    asyncio.run(
+        scheduler._execute_batch(
+            [{"schyy": "auto", "smt": "auto", "scope_type": "all", "scope_value": ""}],
+            concurrency=2,
+        )
+    )
+
+    runs = get_scrape_runs(db_path)
+    assert len(runs) == 1
+    assert runs[0]["schyy"] == "116"
+    assert runs[0]["smt"] == "1"
+    assert runs[0]["status"] == "completed"
+    assert get_available_semesters(db_path)[0]["schyy"] == "116"
+
+    # 測試 CLI parser 預設 auto 與 _run_cli_scrape 自動解析寫入實際學期
+    parsed = cli_mod.build_parser().parse_args(["scrape"])
+    assert parsed.schyy == "auto"
+    assert parsed.smt == "auto"
+
+    cli_db = tmp_path / "cli_auto.db"
+    monkeypatch.setattr(cli_mod, "resolve_target_semester", fake_resolve_target_semester)
+    monkeypatch.setattr(cli_mod, "scrape_semester", fake_scrape_semester)
+    args = cli_mod.build_parser().parse_args(["scrape", "--db", str(cli_db)])
+    rc = asyncio.run(cli_mod._run_cli_scrape(args))
+    assert rc == 0
+    cli_runs = get_scrape_runs(cli_db)
+    assert len(cli_runs) == 1
+    assert (cli_runs[0]["schyy"], cli_runs[0]["smt"]) == ("116", "1")
