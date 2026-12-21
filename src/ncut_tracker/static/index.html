@@ -261,6 +261,27 @@
 
         <div class="filter-bar">
           <input id="teacherSearchInput" type="search" class="text-input search-wide" placeholder="搜尋老師姓名、科別或曾開授課名..." />
+          <div class="cascade-group" role="group" aria-label="學制科別年級班級聯動選擇">
+            <select id="teacherDivisionFilter" class="select-input" aria-label="學制">
+              <option value="">全部學制</option>
+            </select>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <select id="teacherDeptFilter" class="select-input" aria-label="科別" disabled>
+              <option value="">請先選學制</option>
+            </select>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <select id="teacherGradeFilter" class="select-input" aria-label="年級" disabled>
+              <option value="">請先選科別</option>
+            </select>
+            <span class="cascade-sep" aria-hidden="true">&#8250;</span>
+            <select id="teacherSectionFilter" class="select-input" aria-label="班級" disabled>
+              <option value="">請先選年級</option>
+            </select>
+          </div>
+          <label class="cascade-toggle" title="選擇特定科別時，一併顯示同系學制下適用該年級之通識必修與全校共同課程授課老師">
+            <input id="teacherIncludeCommon" type="checkbox" disabled />
+            <span>含通識／全校共選</span>
+          </label>
           <label class="cascade-toggle">
             <input id="teacherOnlyValid" type="checkbox" checked />
             <span>僅顯示有退選觀測資料</span>

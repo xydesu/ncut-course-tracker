@@ -942,7 +942,38 @@
       const minEff = Number(sp.get("min_effective_courses") || 0);
       const sortBy = sp.get("sort_by") || "composite_drop_rate";
       const reverse = (sp.get("sort_dir") || "desc") !== "asc";
+      const fDiv = sp.get("division") || "";
+      const fDept = sp.get("department") || "";
+      const fGrade = sp.get("grade") || "";
+      const fSec = sp.get("section") || "";
+      const fSchyy = sp.get("schyy") || "";
+      const fSmt = sp.get("smt") || "";
+
+      let allowedTeachers = null;
+      if (fDiv || fDept || fGrade || fSec) {
+        allowedTeachers = new Set();
+        const semData = await getStaticSemesters();
+        const targetSems =
+          fSchyy && fSmt
+            ? [{ schyy: fSchyy, smt: fSmt }]
+            : semData.semesters || [];
+        const bundles = await Promise.all(targetSems.map((s) => getStaticBundle(s.schyy, s.smt)));
+        for (const b of bundles) {
+          const matched = filterCourseListJs(b.courses || [], {
+            division: fDiv,
+            department: fDept,
+            grade: fGrade,
+            section: fSec,
+            includeCommon: includeCommonParam,
+          });
+          for (const mc of matched) {
+            for (const tn of splitTeachersJs(mc.teacher)) allowedTeachers.add(tn);
+          }
+        }
+      }
+
       const filtered = (insights.teachers || []).filter((t) => {
+        if (allowedTeachers !== null && !allowedTeachers.has(t.teacher)) return false;
         if (onlyValid && (t.composite_drop_rate === null || t.composite_drop_rate === undefined)) return false;
         if ((t.effective_course_count || 0) < minEff) return false;
         if (qNorm) {
@@ -1726,6 +1757,7 @@
   const CASCADE_GROUPS = {
     ov: { divId: "ovDivisionFilter", deptId: "ovDeptFilter", gradeId: "ovGradeFilter", secId: "ovSectionFilter", commonId: "ovIncludeCommon" },
     course: { divId: "courseDivisionFilter", deptId: "courseDeptFilter", gradeId: "courseGradeFilter", secId: "courseSectionFilter", commonId: "courseIncludeCommon" },
+    teacher: { divId: "teacherDivisionFilter", deptId: "teacherDeptFilter", gradeId: "teacherGradeFilter", secId: "teacherSectionFilter", commonId: "teacherIncludeCommon" },
     hm: { divId: "hmDivisionFilter", deptId: "hmDeptFilter", gradeId: "hmGradeFilter", secId: "hmSectionFilter", commonId: "hmIncludeCommon" },
   };
 
@@ -1849,6 +1881,7 @@
     state.classFilter = next;
     saveClassFilter(next);
     state.coursePage = 1;
+    state.teacherPage = 1;
     const opts = state.filterOptions || state.dropOptions;
     if (opts) {
       syncAllCascadeGroups(opts);
@@ -1883,6 +1916,7 @@
       await ensureFilterOptionsLoaded();
       await loadCourses();
     } else if (state.activeTab === "teachers") {
+      await ensureFilterOptionsLoaded();
       await loadTeachers();
       if (state.teacherProfileName) {
         await openTeacherProfile(state.teacherProfileName);
@@ -2145,8 +2179,16 @@
 
   async function loadTeachers() {
     const [sortBy, sortDir] = $("teacherSortSelect").value.split(":");
+    const cf = state.classFilter;
     const params = new URLSearchParams({
       q: $("teacherSearchInput").value.trim(),
+      schyy: state.currentSchyy,
+      smt: state.currentSmt,
+      division: cf.division,
+      department: cf.department,
+      grade: cf.grade,
+      section: cf.section,
+      include_common: cf.includeCommon ? "1" : "0",
       sort_by: sortBy,
       sort_dir: sortDir || "desc",
       only_with_drop_data: $("teacherOnlyValid").checked ? "1" : "0",
@@ -2154,7 +2196,20 @@
       page_size: "50",
     });
     const data = await apiFetch(`/api/analytics/teachers?${params.toString()}`);
-    renderObsBanner("teacherObsBanner", null, data.effective_semesters || []);
+    const scopeParts = [cf.division, cf.department, cf.grade, cf.section].filter(Boolean);
+    const bannerEl = $("teacherObsBanner");
+    if (scopeParts.length) {
+      const effText = (data.effective_semesters || []).length
+        ? `老師綜合退選率跨有效學期計算：${data.effective_semesters.join("、")}`
+        : "目前尚無有效退選觀測學期";
+      bannerEl.classList.remove("hidden", "obs-warn");
+      bannerEl.innerHTML = `
+        <span><strong>名單範圍：</strong>${escapeHtml(state.currentSchyy)}-${escapeHtml(state.currentSmt)} ・ ${escapeHtml(scopeParts.join(" › "))}${cf.includeCommon ? "（含通識／全校共選）" : ""}</span>
+        <span class="meta-note">${escapeHtml(effText)}</span>
+      `;
+    } else {
+      renderObsBanner("teacherObsBanner", null, data.effective_semesters || []);
+    }
     $("teacherTotalBadge").textContent = `共 ${fmtNum(data.total)} 位教師`;
     $("teacherPageInfo").textContent = `第 ${data.page} / ${data.total_pages} 頁`;
     $("btnTeacherPrev").disabled = data.page <= 1;
@@ -3161,6 +3216,12 @@
     });
 
     // 老師檔案與排行分頁事件
+    for (const key of ["divId", "deptId", "gradeId", "secId", "commonId"]) {
+      $(CASCADE_GROUPS.teacher[key]).addEventListener("change", () => {
+        applyCascadeChange(CASCADE_GROUPS.teacher, key);
+        loadTeachers().catch((e) => showToast(e.message, true));
+      });
+    }
     let teacherTimer = null;
     $("teacherSearchInput").addEventListener("input", () => {
       clearTimeout(teacherTimer);

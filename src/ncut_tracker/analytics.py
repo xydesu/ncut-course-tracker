@@ -2397,6 +2397,13 @@ def query_teachers(
     db_path: str | Path | None,
     *,
     q: str = "",
+    schyy: str = "",
+    smt: str = "",
+    division: str = "",
+    department: str = "",
+    grade: str = "",
+    section: str = "",
+    include_common: bool = False,
     sort_by: str = "composite_drop_rate",
     sort_dir: str = "desc",
     min_effective_courses: int = 0,
@@ -2409,8 +2416,33 @@ def query_teachers(
     q_norm = q.strip().lower()
     profiles = insights["teacher_profiles"]
 
+    allowed_teachers: set[str] | None = None
+    has_class_filter = any((division.strip(), department.strip(), grade.strip(), section.strip()))
+    if has_class_filter:
+        allowed_teachers = set()
+        target_sems = (
+            [(schyy.strip(), smt.strip())]
+            if (schyy.strip() and smt.strip())
+            else [(s["schyy"], s["smt"]) for s in insights["semesters"]]
+        )
+        for s_y, s_m in target_sems:
+            metrics, _, _ = build_semester_metrics(db_path, schyy=s_y, smt=s_m)
+            matched_courses = _filter_course_metrics(
+                metrics,
+                division=division,
+                department=department,
+                grade=grade,
+                section=section,
+                include_common=include_common,
+            )
+            for mc in matched_courses:
+                for tname in _split_teachers(mc.get("teacher", "")):
+                    allowed_teachers.add(tname)
+
     filtered: list[dict[str, Any]] = []
     for p in profiles:
+        if allowed_teachers is not None and p["teacher"] not in allowed_teachers:
+            continue
         if only_with_drop_data and p.get("composite_drop_rate") is None:
             continue
         if int(p.get("effective_course_count") or 0) < int(min_effective_courses):

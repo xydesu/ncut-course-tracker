@@ -140,6 +140,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/analytics/teachers")
     async def analytics_teachers(
         q: str = Query(default=""),
+        schyy: str = Query(default=""),
+        smt: str = Query(default=""),
+        division: str = Query(default=""),
+        department: str = Query(default=""),
+        grade: str = Query(default=""),
+        section: str = Query(default=""),
+        include_common: bool = Query(default=False),
         sort_by: str = Query(default="composite_drop_rate"),
         sort_dir: str = Query(default="desc"),
         min_effective_courses: int = Query(default=0, ge=0),
@@ -150,6 +157,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return query_teachers(
             resolved_db,
             q=q,
+            schyy=schyy,
+            smt=smt,
+            division=division,
+            department=department,
+            grade=grade,
+            section=section,
+            include_common=include_common,
             sort_by=sort_by,
             sort_dir=sort_dir,
             min_effective_courses=min_effective_courses,

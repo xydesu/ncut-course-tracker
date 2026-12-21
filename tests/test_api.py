@@ -74,12 +74,17 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
             '<select id="courseDeptFilter"',
             '<select id="courseGradeFilter"',
             '<select id="courseSectionFilter"',
+            '<select id="teacherDivisionFilter"',
+            '<select id="teacherDeptFilter"',
+            '<select id="teacherGradeFilter"',
+            '<select id="teacherSectionFilter"',
             '<select id="hmDivisionFilter"',
             '<select id="hmDeptFilter"',
             '<select id="hmGradeFilter"',
             '<select id="hmSectionFilter"',
             'id="ovIncludeCommon"',
             'id="courseIncludeCommon"',
+            'id="teacherIncludeCommon"',
             'id="hmIncludeCommon"',
             'id="tab-courses"',
             'id="tab-teachers"',
@@ -109,6 +114,33 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
         r_tch = client.get("/api/analytics/teachers", params={"q": "朱漢興", "only_with_drop_data": "0"})
         assert r_tch.status_code == 200
         assert r_tch.json()["total"] == 1
+
+        r_tch_cls = client.get(
+            "/api/analytics/teachers",
+            params={
+                "schyy": "115",
+                "smt": "1",
+                "division": "四技日間部",
+                "department": "電子工程系",
+                "grade": "三年級",
+                "only_with_drop_data": "0",
+            },
+        )
+        assert r_tch_cls.status_code == 200
+        assert r_tch_cls.json()["total"] == 1
+
+        r_tch_empty = client.get(
+            "/api/analytics/teachers",
+            params={
+                "schyy": "115",
+                "smt": "1",
+                "division": "四技日間部",
+                "department": "不存在系所",
+                "only_with_drop_data": "0",
+            },
+        )
+        assert r_tch_empty.status_code == 200
+        assert r_tch_empty.json()["total"] == 0
 
         r_tp = client.get("/api/analytics/teachers/朱漢興")
         assert r_tp.status_code == 200
