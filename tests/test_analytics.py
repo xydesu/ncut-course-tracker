@@ -667,3 +667,84 @@ def test_semester_comparison_single_vs_multi(tmp_path: Path) -> None:
     assert cmp["deltas"]["drop_rate_diff"] == -0.075
     assert cmp["deltas"]["composite_drop_rate_diff"] is not None
     assert len(cmp["per_semester"]) == 3
+
+
+def test_effective_semester_excludes_zero_change_history(tmp_path: Path) -> None:
+    """驗證學期結束後重複抓取且 0 變動之舊學期不會稀釋老師跨學期綜合退選率。"""
+    from ncut_tracker.analytics import (
+        build_cross_semester_insights,
+        classify_drop_level,
+        get_course_decision_detail,
+        query_teachers,
+        resolve_benchmark_for_course_type,
+    )
+
+    db_path = tmp_path / "eff_test.db"
+    init_db(db_path)
+
+    # 114-1：2 次快照但 0 變動（假零值學期）
+    for ts in ("2026-11-27T10:00:00+08:00", "2026-12-21T10:00:00+08:00"):
+        rid = create_scrape_run(db_path, schyy="114", smt="1", scope_type="all")
+        save_scraped_courses(
+            db_path,
+            run_id=rid,
+            schyy="114",
+            smt="1",
+            captured_at=ts,
+            courses=[
+                {"code": "2001", "title_zh": "電路學", "raw_title": "電路學", "cap": 50, "registered": 40, "teacher": "陳老師", "course_type": "必修"},
+            ],
+        )
+        finish_scrape_run(db_path, rid, status="completed", total_pages=1, completed_pages=1, courses_count=1)
+
+    # 115-1：2 次快照且有真實退選變動
+    for ts, r_a, r_b in [
+        ("2026-11-27T10:00:00+08:00", 50, 50),
+        ("2026-12-08T10:00:00+08:00", 40, 50),
+    ]:
+        rid = create_scrape_run(db_path, schyy="115", smt="1", scope_type="all")
+        save_scraped_courses(
+            db_path,
+            run_id=rid,
+            schyy="115",
+            smt="1",
+            captured_at=ts,
+            courses=[
+                {"code": "3001", "title_zh": "電路學", "raw_title": "電路學", "cap": 50, "registered": r_a, "teacher": "陳老師", "course_type": "必修"},
+                {"code": "3002", "title_zh": "電路學", "raw_title": "電路學", "cap": 50, "registered": r_b, "teacher": "林老師", "course_type": "必修"},
+            ],
+        )
+        finish_scrape_run(db_path, rid, status="completed", total_pages=1, completed_pages=1, courses_count=2)
+
+    insights = build_cross_semester_insights(db_path)
+    assert insights["effective_semesters"] == ["115-1"]
+    assert insights["observations"]["114-1"]["has_drop_data"] is False
+    assert insights["observations"]["115-1"]["has_drop_data"] is True
+
+    # 陳老師僅應計入 115-1 之 1 門有效課（不可把 114-1 假 0% 混入）
+    chen = insights["teacher_index"]["陳老師"]
+    assert chen["effective_semester_count"] == 1
+    assert chen["effective_course_count"] == 1
+    assert chen["total_course_count"] == 2
+    assert chen["composite_drop_rate"] is not None
+    assert chen["composite_drop_rate"] > 0.05
+
+    # 修別樣本不足 20 門應退回全校平均
+    bench = resolve_benchmark_for_course_type(insights["benchmarks"], "必修")
+    assert bench["scope"] == "全校平均"
+    assert classify_drop_level(0.01, {"scope": "全校平均", "mean": 0.005, "std": 0.002})["label"] == "偏高"
+    assert classify_drop_level(0.001, {"scope": "全校平均", "mean": 0.005, "std": 0.002})["label"] == "偏低"
+    assert classify_drop_level(0.005, {"scope": "全校平均", "mean": 0.005, "std": 0.002})["label"] == "普通"
+
+    res_teachers = query_teachers(db_path, q="陳老師")
+    assert res_teachers["total"] == 1
+    assert res_teachers["items"][0]["teacher"] == "陳老師"
+
+    dec = get_course_decision_detail(db_path, schyy="115", smt="1", code="3001")
+    assert dec is not None
+    assert len(dec["same_term_other_teachers"]) == 1
+    assert dec["same_term_other_teachers"][0]["teacher"] == "林老師"
+    all_sems = {r["label"]: r for r in dec["historical_subject"]["all_teachers_by_semester"]}
+    assert all_sems["114-1"]["has_drop_data"] is False
+    assert all_sems["114-1"]["composite_drop_rate"] is None
+    assert all_sems["115-1"]["has_drop_data"] is True

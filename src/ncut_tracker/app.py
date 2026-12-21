@@ -22,8 +22,13 @@ from .analytics import (
     compute_semester_comparison,
     export_courses_csv,
     export_courses_json,
+    get_course_decision_detail,
     get_course_history,
+    get_cross_semester_insights,
+    get_semester_observations,
+    get_teacher_profile,
     query_courses,
+    query_teachers,
 )
 from .config import STATIC_DIR, get_db_path
 from .db import (
@@ -118,8 +123,47 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/semesters")
     async def semesters() -> dict[str, Any]:
-        items = get_available_semesters(resolved_db)
+        items = get_semester_observations(resolved_db)
         return {"semesters": items}
+
+    @app.get("/api/analytics/insights")
+    async def analytics_insights() -> dict[str, Any]:
+        insights = get_cross_semester_insights(resolved_db)
+        return {
+            "semesters": insights["semesters"],
+            "effective_semesters": insights["effective_semesters"],
+            "global_prior": insights["global_prior"],
+            "benchmarks": insights["benchmarks"],
+            "teacher_count": len(insights["teacher_profiles"]),
+        }
+
+    @app.get("/api/analytics/teachers")
+    async def analytics_teachers(
+        q: str = Query(default=""),
+        sort_by: str = Query(default="composite_drop_rate"),
+        sort_dir: str = Query(default="desc"),
+        min_effective_courses: int = Query(default=0, ge=0),
+        only_with_drop_data: bool = Query(default=False),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        return query_teachers(
+            resolved_db,
+            q=q,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            min_effective_courses=min_effective_courses,
+            only_with_drop_data=only_with_drop_data,
+            page=page,
+            page_size=page_size,
+        )
+
+    @app.get("/api/analytics/teachers/{teacher_name:path}")
+    async def analytics_teacher_profile(teacher_name: str) -> dict[str, Any]:
+        data = get_teacher_profile(resolved_db, teacher_name=teacher_name)
+        if data is None:
+            raise HTTPException(status_code=404, detail="找不到指定教師")
+        return data
 
     @app.get("/api/analytics/overview")
     async def analytics_overview(
@@ -188,6 +232,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/analytics/courses/{schyy}/{smt}/{code}/history")
     async def analytics_course_history(schyy: str, smt: str, code: str) -> dict[str, Any]:
         data = get_course_history(resolved_db, schyy=schyy, smt=smt, code=code)
+        if data is None:
+            raise HTTPException(status_code=404, detail="找不到指定課程")
+        return data
+
+    @app.get("/api/analytics/courses/{schyy}/{smt}/{code}/decision")
+    async def analytics_course_decision(schyy: str, smt: str, code: str) -> dict[str, Any]:
+        data = get_course_decision_detail(resolved_db, schyy=schyy, smt=smt, code=code)
         if data is None:
             raise HTTPException(status_code=404, detail="找不到指定課程")
         return data

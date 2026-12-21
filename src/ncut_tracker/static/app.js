@@ -1,7 +1,26 @@
 (() => {
   const CLASS_FILTER_STORAGE_KEY = "ncut_class_filter_v1";
   const THEME_STORAGE_KEY = "ncut_theme_v1";
+  const COMPARE_STORAGE_KEY = "ncut_compare_list_v1";
+  const MAX_COMPARE_ITEMS = 4;
   const VALID_THEMES = new Set(["light", "dark", "system"]);
+
+  function loadCompareList() {
+    try {
+      const raw = window.localStorage.getItem(COMPARE_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, MAX_COMPARE_ITEMS) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveCompareList(list) {
+    try {
+      window.localStorage.setItem(COMPARE_STORAGE_KEY, JSON.stringify(list.slice(0, MAX_COMPARE_ITEMS)));
+    } catch (_) {}
+  }
 
   function loadSavedThemePref() {
     try {
@@ -57,8 +76,13 @@
     semesters: [],
     currentSchyy: "",
     currentSmt: "",
-    activeTab: "overview",
+    activeTab: "courses",
     coursePage: 1,
+    teacherPage: 1,
+    teacherProfileName: "",
+    insightsMeta: null,
+    currentModalCourse: null,
+    compareItems: loadCompareList(),
     classFilter: loadSavedClassFilter(),
     dropSubject: "",
     dropTeacher: "",
@@ -231,6 +255,7 @@
 
   const staticCache = {
     semesters: null,
+    insights: null,
     bundles: new Map(),
   };
 
@@ -263,6 +288,245 @@
       );
     }
     return staticCache.bundles.get(key);
+  }
+
+  async function getStaticInsights() {
+    if (!staticCache.insights) {
+      staticCache.insights = await fetchJsonDirect("./data/insights.json", { cache: "no-cache" });
+    }
+    return staticCache.insights;
+  }
+
+  function resolveBenchmarkJs(benchmarks, courseType) {
+    const ct = String(courseType || "").trim();
+    if (ct && benchmarks?.by_course_type?.[ct]) return benchmarks.by_course_type[ct];
+    return benchmarks?.overall || null;
+  }
+
+  function classifyDropLevelJs(rate, benchmark) {
+    if (rate === null || rate === undefined || !benchmark) {
+      return {
+        level: "no_data",
+        label: "無資料",
+        diff: null,
+        benchmark_scope: benchmark?.scope || "",
+        benchmark_mean: benchmark?.mean ?? null,
+      };
+    }
+    const meanVal = Number(benchmark.mean);
+    const rateVal = Number(rate);
+    const diff = Number((rateVal - meanVal).toFixed(4));
+    let level = "normal";
+    let label = "普通";
+    if (rateVal <= meanVal * 0.65 && diff <= -0.0015) {
+      level = "low";
+      label = "偏低";
+    } else if (rateVal >= meanVal * 1.6 && diff >= 0.003) {
+      level = "high";
+      label = "偏高";
+    }
+    return {
+      level,
+      label,
+      diff,
+      benchmark_scope: benchmark.scope || "全校平均",
+      benchmark_mean: Number(meanVal.toFixed(4)),
+    };
+  }
+
+  function enrichCourseWithInsightsJs(item, obsInfo, insights) {
+    const hasDrop = obsInfo ? Boolean(obsInfo.has_drop_data) : item.raw_composite_drop_rate !== null;
+    const benchmarks = insights?.benchmarks || {};
+    const ctBench = resolveBenchmarkJs(benchmarks, item.course_type);
+    const courseRate = hasDrop ? item.composite_drop_rate : null;
+    const cls = classifyDropLevelJs(courseRate, ctBench);
+    const names = splitTeachersJs(item.teacher);
+    const primary = names[0] || "";
+    const tMap = insights?._teacherMap;
+    const tSum = primary && tMap ? tMap.get(primary) : null;
+
+    return {
+      ...item,
+      semester_has_drop_data: hasDrop,
+      benchmark_level: cls.level,
+      benchmark_label: cls.label,
+      benchmark_scope: cls.benchmark_scope,
+      benchmark_mean: cls.benchmark_mean,
+      benchmark_diff: cls.diff,
+      teacher_name_primary: primary,
+      teacher_composite_drop_rate: tSum ? tSum.composite_drop_rate : null,
+      teacher_raw_composite_drop_rate: tSum ? tSum.raw_composite_drop_rate : null,
+      teacher_benchmark_level: tSum ? tSum.benchmark_level : "no_data",
+      teacher_benchmark_label: tSum ? tSum.benchmark_label : "無資料",
+      teacher_effective_course_count: tSum ? tSum.effective_course_count : 0,
+      teacher_effective_semester_count: tSum ? tSum.effective_semester_count : 0,
+      teacher_total_course_count: tSum ? tSum.total_course_count : 0,
+      teacher_snapshot_count: tSum ? tSum.max_snapshot_count : 0,
+    };
+  }
+
+  function getStaticTeacherMap(insights) {
+    if (!insights._teacherMap) {
+      insights._teacherMap = new Map((insights.teachers || []).map((t) => [t.teacher, t]));
+    }
+    return insights._teacherMap;
+  }
+
+  function aggregateDropMetricsJs(items, priorRate) {
+    const valid = items.filter((x) => x.raw_composite_drop_rate !== null && x.raw_composite_drop_rate !== undefined && (x.peak_registered || 0) > 0);
+    const totalPeak = valid.reduce((a, x) => a + (x.peak_registered || 0), 0);
+    const dropFromPeak = valid.reduce((a, x) => a + (x.drop_from_peak || 0), 0);
+    const totalInit = valid.reduce((a, x) => a + (x.initial_registered || 0), 0);
+    const totalAdds = valid.reduce((a, x) => a + (x.cumulative_adds || 0), 0);
+    const totalDrops = valid.reduce((a, x) => a + (x.cumulative_drops || 0), 0);
+    const totalCap = valid.reduce((a, x) => a + (x.cap !== null && x.cap > 0 ? x.cap : (x.peak_registered || 0)), 0);
+    let rawComp = null;
+    let smoothedComp = null;
+    if (valid.length && totalPeak > 0) {
+      rawComp = Number((valid.reduce((a, x) => a + x.peak_registered * x.raw_composite_drop_rate, 0) / totalPeak).toFixed(4));
+      smoothedComp = applyBayesianShrinkageJs(rawComp, totalPeak, priorRate);
+    }
+    const totalEver = totalInit + totalAdds;
+    return {
+      effective_course_count: valid.length,
+      effective_peak_registered: totalPeak,
+      drop_from_peak: dropFromPeak,
+      drop_rate: valid.length && totalPeak > 0 ? Number((dropFromPeak / totalPeak).toFixed(4)) : null,
+      cumulative_adds: totalAdds,
+      cumulative_drops: totalDrops,
+      cumulative_drop_rate: valid.length && totalEver > 0 ? Number((totalDrops / totalEver).toFixed(4)) : null,
+      churn_rate: valid.length && totalCap > 0 ? Number(((totalAdds + totalDrops) / totalCap).toFixed(4)) : null,
+      raw_composite_drop_rate: rawComp,
+      composite_drop_rate: smoothedComp,
+    };
+  }
+
+  function benchmarkBadgeHtml(level, label, scope = "", mean = null, diff = null) {
+    const cls =
+      level === "low" ? "bench-low"
+      : level === "high" ? "bench-high"
+      : level === "normal" ? "bench-normal"
+      : "bench-none";
+    const parts = [];
+    if (scope) parts.push(`基準：${scope}${mean !== null && mean !== undefined ? ` ${fmtPct(mean)}` : ""}`);
+    if (diff !== null && diff !== undefined) {
+      const pp = diff * 100;
+      parts.push(`差值：${pp >= 0 ? "+" : ""}${pp.toFixed(2)} pp`);
+    }
+    const titleAttr = parts.length ? ` title="${escapeHtml(parts.join(" ・ "))}"` : "";
+    return `<span class="bench-badge ${cls}"${titleAttr}>${escapeHtml(label || "無資料")}</span>`;
+  }
+
+  function compareCourseKey(schyy, smt, code) {
+    return `${schyy}-${smt}:${code}`;
+  }
+
+  function isInCompareList(schyy, smt, code) {
+    const k = compareCourseKey(schyy, smt, code);
+    return state.compareItems.some((item) => item.key === k);
+  }
+
+  function syncCompareDock() {
+    const dock = $("compareDock");
+    if (!dock) return;
+    const count = state.compareItems.length;
+    dock.classList.toggle("hidden", count === 0);
+    $("compareDockText").textContent = `已加入 ${count} / ${MAX_COMPARE_ITEMS} 門比較`;
+    const modalBtn = $("btnModalToggleCompare");
+    if (modalBtn && state.currentModalCourse) {
+      const c = state.currentModalCourse;
+      modalBtn.textContent = isInCompareList(c.schyy, c.smt, c.code) ? "移出比較" : "加入比較";
+    }
+  }
+
+  function toggleCompareCourse(courseObj) {
+    const key = compareCourseKey(courseObj.schyy, courseObj.smt, courseObj.code);
+    const idx = state.compareItems.findIndex((x) => x.key === key);
+    if (idx >= 0) {
+      state.compareItems.splice(idx, 1);
+      showToast(`已從比較清單移除「${courseObj.title_zh}」`);
+    } else {
+      if (state.compareItems.length >= MAX_COMPARE_ITEMS) {
+        showToast(`最多只能同時比較 ${MAX_COMPARE_ITEMS} 門課程`, true);
+        return false;
+      }
+      state.compareItems.push({
+        key,
+        schyy: courseObj.schyy,
+        smt: courseObj.smt,
+        code: courseObj.code,
+        title_zh: courseObj.title_zh,
+        teacher: courseObj.teacher || "",
+        course_type: courseObj.course_type || "",
+        class_name: courseObj.class_name || "",
+        schedule_raw: courseObj.schedule_raw || "",
+        registered: courseObj.registered,
+        cap: courseObj.cap,
+        fill_rate: courseObj.fill_rate,
+        composite_drop_rate: courseObj.semester_has_drop_data === false ? null : courseObj.composite_drop_rate,
+        benchmark_level: courseObj.benchmark_level || "no_data",
+        benchmark_label: courseObj.benchmark_label || "無資料",
+        teacher_composite_drop_rate: courseObj.teacher_composite_drop_rate ?? null,
+        teacher_benchmark_level: courseObj.teacher_benchmark_level || "no_data",
+        teacher_benchmark_label: courseObj.teacher_benchmark_label || "無資料",
+        teacher_effective_course_count: courseObj.teacher_effective_course_count || 0,
+        teacher_effective_semester_count: courseObj.teacher_effective_semester_count || 0,
+      });
+      showToast(`已加入比較：「${courseObj.title_zh}」`);
+    }
+    saveCompareList(state.compareItems);
+    syncCompareDock();
+    return true;
+  }
+
+  function openCompareModal() {
+    const body = $("compareModalBody");
+    if (!state.compareItems.length) {
+      body.innerHTML = `<p class="meta-note">目前尚未加入任何比較課程。</p>`;
+    } else {
+      body.innerHTML = `<div class="compare-grid-cards">${state.compareItems
+        .map(
+          (c) => `
+          <div class="compare-card">
+            <div class="compare-card-head">
+              <div>
+                <div class="mono-num metric-sub">${escapeHtml(c.schyy)}-${escapeHtml(c.smt)} ・ ${escapeHtml(c.code)}</div>
+                <div class="compare-card-title">${escapeHtml(c.title_zh)}</div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" data-remove-compare="${escapeHtml(c.key)}">移除</button>
+            </div>
+            <div class="compare-card-row"><span class="compare-card-label">授課老師</span><span class="compare-card-val">${escapeHtml(c.teacher || "—")}</span></div>
+            <div class="compare-card-row"><span class="compare-card-label">修別 / 班級</span><span class="compare-card-val">${escapeHtml(c.course_type || "—")} / ${escapeHtml(c.class_name || "—")}</span></div>
+            <div class="compare-card-row"><span class="compare-card-label">上課時段</span><span class="compare-card-val">${escapeHtml(c.schedule_raw || "未排")}</span></div>
+            <div class="compare-card-row"><span class="compare-card-label">已選 / 上限</span><span class="compare-card-val">${fmtNum(c.registered)} / ${c.cap ?? "不限"}（${fmtPct(c.fill_rate)}）</span></div>
+            <div class="compare-card-row"><span class="compare-card-label">本課退選率</span><span class="compare-card-val">${fmtPct(c.composite_drop_rate)} ${benchmarkBadgeHtml(c.benchmark_level, c.benchmark_label)}</span></div>
+            <div class="compare-card-row"><span class="compare-card-label">老師綜合退選率</span><span class="compare-card-val">${fmtPct(c.teacher_composite_drop_rate)} ${benchmarkBadgeHtml(c.teacher_benchmark_level, c.teacher_benchmark_label)}</span></div>
+            <div class="compare-card-row"><span class="compare-card-label">老師樣本</span><span class="compare-card-val">${fmtNum(c.teacher_effective_course_count)} 門 / ${fmtNum(c.teacher_effective_semester_count)} 學期</span></div>
+          </div>`
+        )
+        .join("")}</div>`;
+    }
+    $("compareModal").classList.remove("hidden");
+  }
+
+  function renderObsBanner(containerId, obs, effectiveSemesters = []) {
+    const el = $(containerId);
+    if (!el) return;
+    if (!obs && (!effectiveSemesters || !effectiveSemesters.length)) {
+      el.classList.add("hidden");
+      return;
+    }
+    const effText = effectiveSemesters.length
+      ? `目前有效退選觀測學期：${effectiveSemesters.join("、")}`
+      : "目前尚無具備人數變動之有效退選觀測學期";
+    const isWarn = obs ? !obs.has_drop_data : false;
+    el.classList.toggle("obs-warn", isWarn);
+    el.classList.remove("hidden");
+    const obsLabel = obs ? obs.observation_label : "";
+    el.innerHTML = `
+      <span><strong>當前學期狀態：</strong>${escapeHtml(obsLabel || "—")}</span>
+      <span class="meta-note">${escapeHtml(effText)}</span>
+    `;
   }
 
   function splitTeachersJs(raw) {
@@ -660,8 +924,128 @@
       };
     }
 
+    if (p.endsWith("/api/analytics/insights")) {
+      const insights = await getStaticInsights();
+      return {
+        semesters: insights.semesters || [],
+        effective_semesters: insights.effective_semesters || [],
+        global_prior: insights.global_prior,
+        benchmarks: insights.benchmarks,
+        teacher_count: (insights.teachers || []).length,
+      };
+    }
+
+    if (p.endsWith("/api/analytics/teachers")) {
+      const insights = await getStaticInsights();
+      const qNorm = (sp.get("q") || "").trim().toLowerCase();
+      const onlyValid = sp.get("only_with_drop_data") === "1" || sp.get("only_with_drop_data") === "true";
+      const minEff = Number(sp.get("min_effective_courses") || 0);
+      const sortBy = sp.get("sort_by") || "composite_drop_rate";
+      const reverse = (sp.get("sort_dir") || "desc") !== "asc";
+      const filtered = (insights.teachers || []).filter((t) => {
+        if (onlyValid && (t.composite_drop_rate === null || t.composite_drop_rate === undefined)) return false;
+        if ((t.effective_course_count || 0) < minEff) return false;
+        if (qNorm) {
+          const hay = `${t.teacher} ${(t.departments || []).join(" ")}`.toLowerCase();
+          if (!hay.includes(qNorm)) return false;
+        }
+        return true;
+      });
+      const nonNull = filtered.filter((x) => x[sortBy] !== null && x[sortBy] !== undefined);
+      const nulls = filtered.filter((x) => x[sortBy] === null || x[sortBy] === undefined);
+      nonNull.sort((a, b) => {
+        const av = a[sortBy];
+        const bv = b[sortBy];
+        if (typeof av === "string") return reverse ? bv.localeCompare(av) : av.localeCompare(bv);
+        return reverse ? bv - av : av - bv;
+      });
+      const ordered = nonNull.concat(nulls);
+      const pageSize = Math.max(1, Number(sp.get("page_size") || 50));
+      const totalPages = Math.max(1, Math.ceil(ordered.length / pageSize));
+      const page = Math.max(1, Math.min(totalPages, Number(sp.get("page") || 1)));
+      return {
+        items: ordered.slice((page - 1) * pageSize, page * pageSize),
+        total: ordered.length,
+        page,
+        page_size: pageSize,
+        total_pages: totalPages,
+        global_prior: insights.global_prior,
+        effective_semesters: insights.effective_semesters || [],
+        benchmarks: insights.benchmarks,
+      };
+    }
+
+    const teacherProfMatch = p.match(/\/api\/analytics\/teachers\/(.+)$/);
+    if (teacherProfMatch) {
+      const targetName = decodeURIComponent(teacherProfMatch[1]).trim();
+      const [insights, semData] = await Promise.all([getStaticInsights(), getStaticSemesters()]);
+      const tMap = getStaticTeacherMap(insights);
+      const baseProf = tMap.get(targetName);
+      if (!baseProf) throw new Error("找不到指定教師");
+      const sems = semData.semesters || [];
+      const bundles = await Promise.all(sems.map((s) => getStaticBundle(s.schyy, s.smt)));
+      const courses = [];
+      const bySubj = new Map();
+      const globalPrior = insights.global_prior;
+      bundles.forEach((b, idx) => {
+        const semMeta = sems[idx];
+        const hasDrop = Boolean(b.observation?.has_drop_data ?? semMeta?.has_drop_data);
+        for (const c of b.courses || []) {
+          if (!splitTeachersJs(c.teacher).includes(targetName)) continue;
+          const compact = {
+            ...c,
+            label: `${c.schyy}-${c.smt}`,
+            has_drop_data: hasDrop,
+            drop_rate: hasDrop ? c.drop_rate : null,
+            composite_drop_rate: hasDrop ? c.composite_drop_rate : null,
+            raw_composite_drop_rate: hasDrop ? c.raw_composite_drop_rate : null,
+          };
+          courses.push(compact);
+          const subj = String(c.title_zh || c.raw_title || "").trim();
+          if (subj) {
+            if (!bySubj.has(subj)) bySubj.set(subj, []);
+            bySubj.get(subj).push(compact);
+          }
+        }
+      });
+      const by_subject = Array.from(bySubj.entries())
+        .map(([subject, items]) => {
+          const eff = items.filter((x) => x.has_drop_data && x.raw_composite_drop_rate !== null);
+          const agg = aggregateDropMetricsJs(eff, globalPrior);
+          const ct = items[0]?.course_type || "";
+          const cls = classifyDropLevelJs(agg.composite_drop_rate, resolveBenchmarkJs(insights.benchmarks, ct));
+          const frs = items.map((x) => x.fill_rate).filter((v) => v !== null && v !== undefined);
+          return {
+            subject,
+            course_type: ct,
+            semesters: Array.from(new Set(items.map((x) => x.label))).sort().reverse(),
+            course_count: items.length,
+            total_registered: items.reduce((a, x) => a + (x.registered || 0), 0),
+            avg_fill_rate: frs.length ? Number((frs.reduce((a, b) => a + b, 0) / frs.length).toFixed(4)) : null,
+            ...agg,
+            benchmark_level: cls.level,
+            benchmark_label: cls.label,
+            benchmark_diff: cls.diff,
+          };
+        })
+        .sort((a, b) => (b.composite_drop_rate ?? -1) - (a.composite_drop_rate ?? -1) || b.course_count - a.course_count);
+      return {
+        ...baseProf,
+        by_subject,
+        courses,
+        global_prior: globalPrior,
+        effective_semesters: insights.effective_semesters || [],
+        benchmarks: insights.benchmarks,
+      };
+    }
+
     if (p.endsWith("/api/analytics/courses")) {
-      const bundle = await getStaticBundle(sp.get("schyy"), sp.get("smt"));
+      const [bundle, insights] = await Promise.all([
+        getStaticBundle(sp.get("schyy"), sp.get("smt")),
+        getStaticInsights(),
+      ]);
+      getStaticTeacherMap(insights);
+      const obsInfo = bundle.observation || (insights.semesters || []).find((s) => s.label === `${sp.get("schyy")}-${sp.get("smt")}`) || null;
       const filtered = filterCourseListJs(bundle.courses || [], {
         q: sp.get("q") || "",
         division: sp.get("division") || "",
@@ -672,8 +1056,8 @@
         courseType: sp.get("course_type") || "",
         status: sp.get("status") || "",
         className: sp.get("class_name") || "",
-      });
-      const sortBy = sp.get("sort_by") || "fill_rate";
+      }).map((c) => enrichCourseWithInsightsJs(c, obsInfo, insights));
+      const sortBy = sp.get("sort_by") || "teacher_composite_drop_rate";
       const reverse = (sp.get("sort_dir") || "desc") !== "asc";
       const nonNull = filtered.filter((x) => x[sortBy] !== null && x[sortBy] !== undefined);
       const nulls = filtered.filter((x) => x[sortBy] === null || x[sortBy] === undefined);
@@ -693,6 +1077,134 @@
         page,
         page_size: pageSize,
         total_pages: totalPages,
+        semester_observation: obsInfo,
+      };
+    }
+
+    const decisionMatch = p.match(/\/api\/analytics\/courses\/([^/]+)\/([^/]+)\/([^/]+)\/decision$/);
+    if (decisionMatch) {
+      const [, schyy, smt, rawCode] = decisionMatch;
+      const code = decodeURIComponent(rawCode);
+      const [bundle, insights, semData] = await Promise.all([
+        getStaticBundle(schyy, smt),
+        getStaticInsights(),
+        getStaticSemesters(),
+      ]);
+      const tMap = getStaticTeacherMap(insights);
+      const obsInfo = bundle.observation || (insights.semesters || []).find((s) => s.label === `${schyy}-${smt}`) || null;
+      const rawCourse = (bundle.courses || []).find((c) => c.code === code);
+      if (!rawCourse) throw new Error("找不到指定課程");
+      const course = enrichCourseWithInsightsJs(rawCourse, obsInfo, insights);
+      const history = bundle.histories?.[code] || [];
+      const targetTitle = String(course.title_zh || "").trim();
+      const courseTeachers = splitTeachersJs(course.teacher);
+      const courseTeacherSet = new Set(courseTeachers);
+      const globalPrior = insights.global_prior;
+
+      const sems = semData.semesters || [];
+      const bundles = await Promise.all(sems.map((s) => getStaticBundle(s.schyy, s.smt)));
+
+      const teacherDetails = courseTeachers
+        .map((tname) => {
+          const base = tMap.get(tname);
+          if (!base) return null;
+          const bySubj = new Map();
+          bundles.forEach((b, idx) => {
+            const hasDrop = Boolean(b.observation?.has_drop_data ?? sems[idx]?.has_drop_data);
+            for (const c of b.courses || []) {
+              if (!splitTeachersJs(c.teacher).includes(tname)) continue;
+              const subj = String(c.title_zh || "").trim();
+              if (!subj) continue;
+              if (!bySubj.has(subj)) bySubj.set(subj, []);
+              bySubj.get(subj).push({ ...c, has_drop_data: hasDrop });
+            }
+          });
+          const by_subject = Array.from(bySubj.entries())
+            .map(([subject, items]) => {
+              const eff = items.filter((x) => x.has_drop_data && x.raw_composite_drop_rate !== null);
+              const agg = aggregateDropMetricsJs(eff, globalPrior);
+              const ct = items[0]?.course_type || "";
+              const cls = classifyDropLevelJs(agg.composite_drop_rate, resolveBenchmarkJs(insights.benchmarks, ct));
+              const frs = items.map((x) => x.fill_rate).filter((v) => v !== null && v !== undefined);
+              return {
+                subject,
+                course_type: ct,
+                course_count: items.length,
+                avg_fill_rate: frs.length ? Number((frs.reduce((a, b) => a + b, 0) / frs.length).toFixed(4)) : null,
+                ...agg,
+                benchmark_level: cls.level,
+                benchmark_label: cls.label,
+              };
+            })
+            .sort((a, b) => (b.composite_drop_rate ?? -1) - (a.composite_drop_rate ?? -1));
+          return { ...base, by_subject };
+        })
+        .filter(Boolean);
+
+      const allBySem = [];
+      const sameBySem = [];
+      const sameTermOthers = [];
+      if (targetTitle) {
+        bundles.forEach((b, idx) => {
+          const semMeta = sems[idx];
+          const hasDrop = Boolean(b.observation?.has_drop_data ?? semMeta?.has_drop_data);
+          const sameTitle = (b.courses || []).filter((c) => String(c.title_zh || "").trim() === targetTitle);
+          if (!sameTitle.length) return;
+          if (String(b.schyy) === String(schyy) && String(b.smt) === String(smt)) {
+            for (const c of sameTitle) {
+              if (c.code !== code) sameTermOthers.push(enrichCourseWithInsightsJs(c, obsInfo, insights));
+            }
+          }
+          const effAll = hasDrop ? sameTitle.filter((x) => x.raw_composite_drop_rate !== null) : [];
+          const frsAll = sameTitle.map((x) => x.fill_rate).filter((v) => v !== null && v !== undefined);
+          allBySem.push({
+            schyy: b.schyy,
+            smt: b.smt,
+            label: `${b.schyy}-${b.smt}`,
+            has_drop_data: hasDrop,
+            observation_label: b.observation?.observation_label || semMeta?.observation_label || "",
+            course_count: sameTitle.length,
+            total_registered: sameTitle.reduce((a, x) => a + (x.registered || 0), 0),
+            avg_fill_rate: frsAll.length ? Number((frsAll.reduce((a, b) => a + b, 0) / frsAll.length).toFixed(4)) : null,
+            ...aggregateDropMetricsJs(effAll, globalPrior),
+          });
+          const sameTch = sameTitle.filter((c) => splitTeachersJs(c.teacher).some((t) => courseTeacherSet.has(t)));
+          if (sameTch.length) {
+            const effSame = hasDrop ? sameTch.filter((x) => x.raw_composite_drop_rate !== null) : [];
+            const frsSame = sameTch.map((x) => x.fill_rate).filter((v) => v !== null && v !== undefined);
+            sameBySem.push({
+              schyy: b.schyy,
+              smt: b.smt,
+              label: `${b.schyy}-${b.smt}`,
+              has_drop_data: hasDrop,
+              observation_label: b.observation?.observation_label || semMeta?.observation_label || "",
+              course_count: sameTch.length,
+              total_registered: sameTch.reduce((a, x) => a + (x.registered || 0), 0),
+              avg_fill_rate: frsSame.length ? Number((frsSame.reduce((a, b) => a + b, 0) / frsSame.length).toFixed(4)) : null,
+              ...aggregateDropMetricsJs(effSame, globalPrior),
+            });
+          }
+        });
+      }
+      sameTermOthers.sort(
+        (a, b) =>
+          (a.teacher_composite_drop_rate !== null ? 0 : 1) - (b.teacher_composite_drop_rate !== null ? 0 : 1) ||
+          (a.teacher_composite_drop_rate || 0) - (b.teacher_composite_drop_rate || 0) ||
+          a.code.localeCompare(b.code)
+      );
+      return {
+        course,
+        semester_observation: obsInfo,
+        history,
+        global_prior: globalPrior,
+        benchmarks: insights.benchmarks,
+        teachers: teacherDetails,
+        historical_subject: {
+          subject: targetTitle,
+          all_teachers_by_semester: allBySem,
+          same_teacher_by_semester: sameBySem,
+        },
+        same_term_other_teachers: sameTermOthers,
       };
     }
 
@@ -1167,8 +1679,12 @@
   }
 
   async function loadSemesters() {
-    const semData = await apiFetch("/api/semesters");
+    const [semData, insightsMeta] = await Promise.all([
+      apiFetch("/api/semesters"),
+      apiFetch("/api/analytics/insights").catch(() => null),
+    ]);
     state.semesters = semData.semesters || [];
+    state.insightsMeta = insightsMeta;
     populateSemesterSelect();
   }
 
@@ -1190,7 +1706,8 @@
     for (const s of state.semesters) {
       const opt = document.createElement("option");
       opt.value = `${s.schyy}:${s.smt}`;
-      opt.textContent = `${s.schyy} 學年度 ${SMT_LABELS[s.smt] || s.smt}（${s.course_count} 門 / ${s.run_count} 次觀測）`;
+      const tag = s.has_drop_data ? "有效退選" : s.run_count <= 1 ? "單次快照" : "無變動";
+      opt.textContent = `${s.schyy} 學年度 ${SMT_LABELS[s.smt] || s.smt}（${s.course_count} 門 / ${tag}）`;
       sel.appendChild(opt);
     }
     const desired =
@@ -1209,7 +1726,6 @@
   const CASCADE_GROUPS = {
     ov: { divId: "ovDivisionFilter", deptId: "ovDeptFilter", gradeId: "ovGradeFilter", secId: "ovSectionFilter", commonId: "ovIncludeCommon" },
     course: { divId: "courseDivisionFilter", deptId: "courseDeptFilter", gradeId: "courseGradeFilter", secId: "courseSectionFilter", commonId: "courseIncludeCommon" },
-    drop: { divId: "dropDivisionFilter", deptId: "dropDeptFilter", gradeId: "dropGradeFilter", secId: "dropSectionFilter", commonId: "dropIncludeCommon" },
     hm: { divId: "hmDivisionFilter", deptId: "hmDeptFilter", gradeId: "hmGradeFilter", secId: "hmSectionFilter", commonId: "hmIncludeCommon" },
   };
 
@@ -1363,15 +1879,20 @@
   }
 
   async function refreshActiveTab() {
-    if (state.activeTab === "overview") await loadOverview();
-    else if (state.activeTab === "courses") {
+    if (state.activeTab === "courses") {
       await ensureFilterOptionsLoaded();
       await loadCourses();
-    } else if (state.activeTab === "rankings") await loadRankings();
-    else if (state.activeTab === "heatmap") {
+    } else if (state.activeTab === "teachers") {
+      await loadTeachers();
+      if (state.teacherProfileName) {
+        await openTeacherProfile(state.teacherProfileName);
+      }
+    } else if (state.activeTab === "heatmap") {
       await ensureFilterOptionsLoaded();
       await loadHeatmap();
-    } else if (state.activeTab === "historical") await loadHistorical();
+    } else if (state.activeTab === "overview") {
+      await Promise.all([loadOverview(), loadSemesterComparison()]);
+    }
   }
 
   async function loadOverview() {
@@ -1522,6 +2043,48 @@
       : `<tr><td colspan="7" class="meta-note">尚無資料</td></tr>`;
   }
 
+  const lastCourseItemsMap = new Map();
+
+  function renderTeacherButtons(rawTeacher) {
+    const names = splitTeachersJs(rawTeacher);
+    if (!names.length) return "—";
+    return names
+      .map(
+        (n) => `<button type="button" class="teacher-link" data-open-teacher="${escapeHtml(n)}">${escapeHtml(n)}</button>`
+      )
+      .join("、");
+  }
+
+  function renderCourseDropCell(c) {
+    if (c.semester_has_drop_data === false || c.composite_drop_rate === null || c.composite_drop_rate === undefined) {
+      return `<span class="meta-note">—</span>`;
+    }
+    return `
+      <div class="rate-stack" title="${escapeHtml(formatCompositeTooltip(c))}">
+        <div class="rate-top">
+          <span>${fmtPct(c.composite_drop_rate)}</span>
+          ${benchmarkBadgeHtml(c.benchmark_level, c.benchmark_label, c.benchmark_scope, c.benchmark_mean, c.benchmark_diff)}
+        </div>
+        <div class="metric-sub">原始 ${fmtPct(c.raw_composite_drop_rate)} ・ 高點 ${fmtNum(c.peak_registered)}</div>
+      </div>`;
+  }
+
+  function renderTeacherDropCell(c) {
+    if (c.teacher_composite_drop_rate === null || c.teacher_composite_drop_rate === undefined) {
+      return `<div class="rate-stack"><span class="meta-note">—</span><div class="metric-sub">無有效觀測</div></div>`;
+    }
+    const bench = state.insightsMeta?.benchmarks?.overall || null;
+    const diff = bench ? Number((c.teacher_composite_drop_rate - bench.mean).toFixed(4)) : null;
+    return `
+      <div class="rate-stack">
+        <div class="rate-top">
+          <span>${fmtPct(c.teacher_composite_drop_rate)}</span>
+          ${benchmarkBadgeHtml(c.teacher_benchmark_level, c.teacher_benchmark_label, bench?.scope || "全校平均", bench?.mean ?? null, diff)}
+        </div>
+        <div class="metric-sub">${fmtNum(c.teacher_effective_course_count)} 門 / ${fmtNum(c.teacher_effective_semester_count)} 學期</div>
+      </div>`;
+  }
+
   async function loadCourses() {
     const [sortBy, sortDir] = $("courseSortSelect").value.split(":");
     const cf = state.classFilter;
@@ -1543,45 +2106,170 @@
     });
 
     const data = await apiFetch(`/api/analytics/courses?${params.toString()}`);
+    renderObsBanner("courseObsBanner", data.semester_observation, state.insightsMeta?.effective_semesters || []);
     $("courseTotalBadge").textContent = `共 ${fmtNum(data.total)} 門課程`;
     $("coursePageInfo").textContent = `第 ${data.page} / ${data.total_pages} 頁`;
     $("btnCoursePrev").disabled = data.page <= 1;
     $("btnCourseNext").disabled = data.page >= data.total_pages;
 
+    lastCourseItemsMap.clear();
+    for (const item of data.items) lastCourseItemsMap.set(item.code, item);
+
     const tbody = $("tbodyCourses");
     tbody.innerHTML = data.items.length
       ? data.items
-          .map(
-            (c) => `
-          <tr data-code="${escapeHtml(c.code)}">
+          .map((c) => {
+            const checked = isInCompareList(c.schyy, c.smt, c.code);
+            return `
+          <tr data-code="${escapeHtml(c.code)}" class="${checked ? "row-selected" : ""}">
+            <td class="col-check"><input type="checkbox" data-compare-code="${escapeHtml(c.code)}" ${checked ? "checked" : ""} aria-label="加入比較 ${escapeHtml(c.title_zh)}" /></td>
             <td class="mono-num">${escapeHtml(c.code)}</td>
             <td class="course-title-cell">
               <div class="course-title-main">${escapeHtml(c.title_zh)}</div>
-              <div class="course-title-sub">${escapeHtml(c.division_name || c.dpt_name || "")}</div>
+              <div class="course-title-sub">${escapeHtml(c.schedule_raw || "未排時段")} ・ ${escapeHtml(c.division_name || "")}</div>
             </td>
             <td>${escapeHtml(c.course_type)}</td>
-            <td>${escapeHtml(c.teacher || "—")}</td>
+            <td>${renderTeacherButtons(c.teacher)}</td>
             <td>${escapeHtml(c.class_name || "—")}</td>
             <td class="num">${fmtNum(c.registered)} / ${c.cap !== null ? fmtNum(c.cap) : "不限"}</td>
             <td class="num">${fmtPct(c.fill_rate)}</td>
-            <td class="num">${renderCompositeCell(c.composite_drop_rate, c.raw_composite_drop_rate, c.peak_registered, formatCompositeTooltip(c))}</td>
-            <td class="num">${fmtPct(c.drop_rate)}</td>
-            <td class="num">${fmtPct(c.churn_rate)}</td>
-            <td class="num">${fmtDelta(c.last_delta)}</td>
+            <td class="num">${renderCourseDropCell(c)}</td>
+            <td class="num">${renderTeacherDropCell(c)}</td>
             <td>${statusBadgeHtml(c.enrollment_status)}</td>
+          </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="11" class="meta-note">無符合條件的課程資料</td></tr>`;
+    syncCompareDock();
+  }
+
+  async function loadTeachers() {
+    const [sortBy, sortDir] = $("teacherSortSelect").value.split(":");
+    const params = new URLSearchParams({
+      q: $("teacherSearchInput").value.trim(),
+      sort_by: sortBy,
+      sort_dir: sortDir || "desc",
+      only_with_drop_data: $("teacherOnlyValid").checked ? "1" : "0",
+      page: String(state.teacherPage),
+      page_size: "50",
+    });
+    const data = await apiFetch(`/api/analytics/teachers?${params.toString()}`);
+    renderObsBanner("teacherObsBanner", null, data.effective_semesters || []);
+    $("teacherTotalBadge").textContent = `共 ${fmtNum(data.total)} 位教師`;
+    $("teacherPageInfo").textContent = `第 ${data.page} / ${data.total_pages} 頁`;
+    $("btnTeacherPrev").disabled = data.page <= 1;
+    $("btnTeacherNext").disabled = data.page >= data.total_pages;
+
+    const rankOffset = (data.page - 1) * data.page_size;
+    const tbody = $("tbodyTeachers");
+    tbody.innerHTML = data.items.length
+      ? data.items
+          .map(
+            (t, idx) => `
+          <tr data-teacher="${escapeHtml(t.teacher)}" class="${t.teacher === state.teacherProfileName ? "row-selected" : ""}">
+            <td class="mono-num">${rankOffset + idx + 1}</td>
+            <td><strong>${escapeHtml(t.teacher)}</strong></td>
+            <td>${escapeHtml((t.departments || []).slice(0, 2).join("、") || "—")}</td>
+            <td class="num">${fmtNum(t.effective_course_count)} / ${fmtNum(t.total_course_count)}</td>
+            <td class="num">${fmtNum(t.effective_semester_count)}</td>
+            <td class="num">${fmtNum(t.total_registered)}</td>
+            <td class="num">${fmtPct(t.avg_fill_rate)}</td>
+            <td class="num">${fmtPct(t.composite_drop_rate)}</td>
+            <td>${benchmarkBadgeHtml(t.benchmark_level, t.benchmark_label, t.benchmark_scope, t.benchmark_mean, t.benchmark_diff)}</td>
           </tr>`
           )
           .join("")
-      : `<tr><td colspan="12" class="meta-note">無符合條件的課程資料</td></tr>`;
+      : `<tr><td colspan="9" class="meta-note">無符合條件的教師資料</td></tr>`;
   }
 
-  async function openCourseModal(code) {
+  async function openTeacherProfile(name) {
+    state.teacherProfileName = name;
+    const data = await apiFetch(`/api/analytics/teachers/${encodeURIComponent(name)}`);
+    const card = $("teacherProfileCard");
+    card.classList.remove("hidden");
+    $("tpName").textContent = `${data.teacher} 教師檔案`;
+    $("tpMeta").textContent = `${(data.departments || []).join("、") || "未分類科別"} ・ 涵蓋 ${data.total_semester_count} 學期（有效退選觀測 ${data.effective_semester_count} 學期）`;
+
+    $("tpSummaryStats").innerHTML = `
+      <div class="mini-stat"><div class="mini-stat-label">跨學期綜合退選率</div><div class="mini-stat-val">${fmtPct(data.composite_drop_rate)}</div><div class="metric-sub">${benchmarkBadgeHtml(data.benchmark_level, data.benchmark_label, data.benchmark_scope, data.benchmark_mean, data.benchmark_diff)}</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">有效 / 總開課門數</div><div class="mini-stat-val">${fmtNum(data.effective_course_count)} / ${fmtNum(data.total_course_count)}</div><div class="metric-sub">有效高點 ${fmtNum(data.effective_peak_registered)} 人次</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">自高點 / 累計 / 換手</div><div class="mini-stat-val">${fmtPct(data.drop_rate)}</div><div class="metric-sub">累計 ${fmtPct(data.cumulative_drop_rate)} ・ 換手 ${fmtPct(data.churn_rate)}</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">平均選取率</div><div class="mini-stat-val">${fmtPct(data.avg_fill_rate)}</div><div class="metric-sub">總修課 ${fmtNum(data.total_registered)} 人次</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">超收門數</div><div class="mini-stat-val">${fmtNum(data.over_enrolled_count)}</div><div class="metric-sub">最高快照 ${fmtNum(data.max_snapshot_count)} 次</div></div>
+    `;
+
+    $("tbodyTpByType").innerHTML = (data.by_course_type || []).length
+      ? data.by_course_type
+          .map(
+            (r) => `
+          <tr>
+            <td>${escapeHtml(r.course_type)}</td>
+            <td class="num">${fmtNum(r.course_count)} / ${fmtNum(r.effective_course_count)}</td>
+            <td class="num">${fmtPct(r.avg_fill_rate)}</td>
+            <td class="num">${fmtPct(r.composite_drop_rate)}</td>
+            <td>${benchmarkBadgeHtml(r.benchmark_level, r.benchmark_label, r.benchmark_scope, r.benchmark_mean, r.benchmark_diff)}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="meta-note">尚無資料</td></tr>`;
+
+    $("tbodyTpBySubject").innerHTML = (data.by_subject || []).length
+      ? data.by_subject
+          .map(
+            (r) => `
+          <tr>
+            <td>${escapeHtml(r.subject)}</td>
+            <td class="num">${fmtNum((r.semesters || []).length)}</td>
+            <td class="num">${fmtPct(r.avg_fill_rate)}</td>
+            <td class="num">${fmtPct(r.composite_drop_rate)}</td>
+            <td>${benchmarkBadgeHtml(r.benchmark_level, r.benchmark_label)}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="meta-note">尚無資料</td></tr>`;
+
+    $("tbodyTpCourses").innerHTML = (data.courses || []).length
+      ? data.courses
+          .map(
+            (c) => `
+          <tr data-course-key="${escapeHtml(c.schyy)}:${escapeHtml(c.smt)}:${escapeHtml(c.code)}">
+            <td class="mono-num">${escapeHtml(c.label)}</td>
+            <td class="mono-num">${escapeHtml(c.code)}</td>
+            <td>${escapeHtml(c.title_zh)}</td>
+            <td>${escapeHtml(c.course_type || "—")}</td>
+            <td>${escapeHtml(c.class_name || "—")}</td>
+            <td class="num">${fmtNum(c.registered)} / ${c.cap ?? "不限"}</td>
+            <td class="num">${fmtPct(c.fill_rate)}</td>
+            <td class="num">${c.has_drop_data ? fmtPct(c.composite_drop_rate) : "—"}</td>
+            <td>${c.has_drop_data ? `<span class="bench-badge bench-low">有效觀測</span>` : `<span class="bench-badge bench-none">${c.snapshot_count <= 1 ? "單次快照" : "無變動"}</span>`}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="9" class="meta-note">尚無開課紀錄</td></tr>`;
+
+    card.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  async function jumpToTeacherTab(name) {
+    state.teacherProfileName = name;
+    document.querySelector('.tab-btn[data-tab="teachers"]').click();
+  }
+
+  async function openCourseModal(code, schyyOverride = null, smtOverride = null) {
+    const targetSchyy = schyyOverride || state.currentSchyy;
+    const targetSmt = smtOverride || state.currentSmt;
     const data = await apiFetch(
-      `/api/analytics/courses/${state.currentSchyy}/${state.currentSmt}/${encodeURIComponent(code)}/history`
+      `/api/analytics/courses/${targetSchyy}/${targetSmt}/${encodeURIComponent(code)}/decision`
     );
     const c = data.course;
+    state.currentModalCourse = c;
     $("modalCourseTitle").textContent = `${c.code} ${c.title_zh}`;
-    $("modalCourseSub").textContent = `${c.title_en ? c.title_en + " ・ " : ""}${c.teacher || "未標註教師"} ・ ${c.schedule_raw || "未排時段"}`;
+    $("modalCourseSub").textContent = `${c.schyy}-${c.smt} ・ ${c.course_type || ""} ・ ${c.teacher || "未標註教師"} ・ ${c.schedule_raw || "未排時段"} ・ ${c.class_name || ""}`;
+    $("modalObsHint").textContent = data.semester_observation?.observation_label || "";
+
+    const compareBtn = $("btnModalToggleCompare");
+    compareBtn.textContent = isInCompareList(c.schyy, c.smt, c.code) ? "移出比較" : "加入比較";
+
     const outlineLink = $("modalOutlineLink");
     if (c.outline_url) {
       outlineLink.href = c.outline_url;
@@ -1590,14 +2278,14 @@
       outlineLink.classList.add("hidden");
     }
 
+    const courseDropVal = c.semester_has_drop_data === false ? null : c.composite_drop_rate;
     $("modalMetricsRow").innerHTML = `
-      <div class="mini-stat"><div class="mini-stat-label">最新已選 / 上限</div><div class="mini-stat-val">${c.registered} / ${c.cap ?? "不限"}</div></div>
-      <div class="mini-stat"><div class="mini-stat-label">選取率</div><div class="mini-stat-val">${fmtPct(c.fill_rate)}</div></div>
-      <div class="mini-stat" title="${escapeHtml(formatCompositeTooltip(c))}"><div class="mini-stat-label"><span class="metric-hint">綜合退選率</span></div><div class="mini-stat-val">${fmtPct(c.composite_drop_rate)}</div><div class="metric-sub">原始 ${fmtPct(c.raw_composite_drop_rate)} ・ 高點 ${fmtNum(c.peak_registered)} 人</div></div>
-      <div class="mini-stat"><div class="mini-stat-label">自高點退選率</div><div class="mini-stat-val">${fmtPct(c.drop_rate)}</div></div>
-      <div class="mini-stat"><div class="mini-stat-label">累計退選率</div><div class="mini-stat-val">${fmtPct(c.cumulative_drop_rate)}</div></div>
-      <div class="mini-stat"><div class="mini-stat-label">換手流動率</div><div class="mini-stat-val">${fmtPct(c.churn_rate)}</div></div>
-      <div class="mini-stat"><div class="mini-stat-label">男女比</div><div class="mini-stat-val">${c.male ?? "—"} / ${c.female ?? "—"}</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">最新已選 / 上限</div><div class="mini-stat-val">${c.registered} / ${c.cap ?? "不限"}</div><div class="metric-sub">男女 ${c.male ?? "—"} / ${c.female ?? "—"}</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">選取率</div><div class="mini-stat-val">${fmtPct(c.fill_rate)}</div><div class="metric-sub">${statusBadgeHtml(c.enrollment_status)}</div></div>
+      <div class="mini-stat" title="${escapeHtml(formatCompositeTooltip(c))}"><div class="mini-stat-label">本課綜合退選率</div><div class="mini-stat-val">${fmtPct(courseDropVal)}</div><div class="metric-sub">${benchmarkBadgeHtml(c.benchmark_level, c.benchmark_label, c.benchmark_scope, c.benchmark_mean, c.benchmark_diff)}</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">老師跨學期退選率</div><div class="mini-stat-val">${fmtPct(c.teacher_composite_drop_rate)}</div><div class="metric-sub">${benchmarkBadgeHtml(c.teacher_benchmark_level, c.teacher_benchmark_label)} ・ ${fmtNum(c.teacher_effective_course_count)} 門</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">自高點退選率</div><div class="mini-stat-val">${c.semester_has_drop_data === false ? "—" : fmtPct(c.drop_rate)}</div><div class="metric-sub">高點 ${fmtNum(c.peak_registered)} 人</div></div>
+      <div class="mini-stat"><div class="mini-stat-label">累計 / 換手</div><div class="mini-stat-val">${c.semester_has_drop_data === false ? "—" : fmtPct(c.cumulative_drop_rate)}</div><div class="metric-sub">換手 ${c.semester_has_drop_data === false ? "—" : fmtPct(c.churn_rate)}</div></div>
     `;
 
     renderChart("chartCourseHistory", (palette) => ({
@@ -1640,6 +2328,92 @@
         </tr>`
       )
       .join("");
+
+    // 區 2：授課老師綜合退選率與依修別／課名拆解
+    const teacherSec = $("modalTeacherSection");
+    teacherSec.innerHTML = (data.teachers || []).length
+      ? data.teachers
+          .map(
+            (t) => `
+          <div class="teacher-detail-box">
+            <div class="teacher-detail-head">
+              <div class="teacher-detail-name">
+                <span>${escapeHtml(t.teacher)}</span>
+                ${benchmarkBadgeHtml(t.benchmark_level, t.benchmark_label, t.benchmark_scope, t.benchmark_mean, t.benchmark_diff)}
+                <span class="meta-note">跨學期綜合退選率 ${fmtPct(t.composite_drop_rate)}（有效 ${fmtNum(t.effective_course_count)} 門 / ${fmtNum(t.effective_semester_count)} 學期）</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-jump-teacher="${escapeHtml(t.teacher)}">查看完整老師檔案</button>
+            </div>
+            <div class="charts-grid">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>修別</th><th class="num">總/有效</th><th class="num">綜合退選率</th><th>基準</th></tr></thead>
+                  <tbody>${(t.by_course_type || [])
+                    .map(
+                      (r) => `<tr><td>${escapeHtml(r.course_type)}</td><td class="num">${fmtNum(r.course_count)}/${fmtNum(r.effective_course_count)}</td><td class="num">${fmtPct(r.composite_drop_rate)}</td><td>${benchmarkBadgeHtml(r.benchmark_level, r.benchmark_label)}</td></tr>`
+                    )
+                    .join("")}</tbody>
+                </table>
+              </div>
+              <div class="table-wrap table-scroll-sm">
+                <table class="data-table">
+                  <thead><tr><th>代表課名</th><th class="num">班數</th><th class="num">綜合退選率</th><th>基準</th></tr></thead>
+                  <tbody>${(t.by_subject || [])
+                    .slice(0, 8)
+                    .map(
+                      (r) => `<tr><td>${escapeHtml(r.subject)}</td><td class="num">${fmtNum(r.course_count)}</td><td class="num">${fmtPct(r.composite_drop_rate)}</td><td>${benchmarkBadgeHtml(r.benchmark_level, r.benchmark_label)}</td></tr>`
+                    )
+                    .join("")}</tbody>
+                </table>
+              </div>
+            </div>
+          </div>`
+          )
+          .join("")
+      : `<p class="meta-note">此課程未標註授課教師或尚無老師統計資料。</p>`;
+
+    // 區 3：歷年同課紀錄（全部老師 vs 本課老師）
+    const allHist = data.historical_subject?.all_teachers_by_semester || [];
+    const sameMap = new Map(
+      (data.historical_subject?.same_teacher_by_semester || []).map((r) => [r.label, r])
+    );
+    $("tbodyModalHistoricalSubject").innerHTML = allHist.length
+      ? allHist
+          .map((r) => {
+            const st = sameMap.get(r.label);
+            return `
+          <tr>
+            <td class="mono-num">${escapeHtml(r.label)}</td>
+            <td>${r.has_drop_data ? `<span class="bench-badge bench-low">有效觀測</span>` : `<span class="bench-badge bench-none">無退選快照</span>`}</td>
+            <td class="num">${fmtNum(r.course_count)} 班 / ${fmtNum(r.total_registered)} 人</td>
+            <td class="num">${fmtPct(r.avg_fill_rate)}</td>
+            <td class="num">${r.has_drop_data ? fmtPct(r.composite_drop_rate) : "—"}</td>
+            <td class="num">${st ? `${fmtNum(st.course_count)} 班 / ${fmtNum(st.total_registered)} 人` : "—"}</td>
+            <td class="num">${st ? fmtPct(st.avg_fill_rate) : "—"}</td>
+            <td class="num">${st && st.has_drop_data ? fmtPct(st.composite_drop_rate) : "—"}</td>
+          </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="8" class="meta-note">查無同名歷年課程紀錄。</td></tr>`;
+
+    // 區 4：本學期同課名其他老師橫向比較
+    const others = data.same_term_other_teachers || [];
+    $("tbodyModalOtherTeachers").innerHTML = others.length
+      ? others
+          .map(
+            (o) => `
+          <tr data-switch-code="${escapeHtml(o.code)}" data-switch-schyy="${escapeHtml(o.schyy)}" data-switch-smt="${escapeHtml(o.smt)}">
+            <td class="mono-num">${escapeHtml(o.code)}</td>
+            <td>${escapeHtml(o.teacher || "—")}</td>
+            <td>${escapeHtml(o.class_name || "—")} ・ ${escapeHtml(o.schedule_raw || "未排")}</td>
+            <td class="num">${fmtNum(o.registered)} / ${o.cap ?? "不限"}</td>
+            <td class="num">${fmtPct(o.fill_rate)}</td>
+            <td class="num">${o.semester_has_drop_data === false ? "—" : fmtPct(o.composite_drop_rate)}</td>
+            <td class="num">${fmtPct(o.teacher_composite_drop_rate)} ${benchmarkBadgeHtml(o.teacher_benchmark_level, o.teacher_benchmark_label)}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="7" class="meta-note">本學期沒有其他老師開授相同中文課名。</td></tr>`;
 
     $("courseModal").classList.remove("hidden");
   }
@@ -2253,27 +3027,6 @@
       `;
     }
     $("tbodyCompareMatrix").innerHTML = matrixHtml;
-
-    const mc = data.matched_courses || [];
-    $("compareCoursesCount").textContent = `顯示 ${mc.length} 筆開課紀錄`;
-    $("tbodyCompareCourses").innerHTML = mc.length
-      ? mc
-          .map(
-            (c) => `
-          <tr>
-            <td class="mono-num">${escapeHtml(c.schyy)}-${escapeHtml(c.smt)}</td>
-            <td class="mono-num">${escapeHtml(c.code)}</td>
-            <td>${escapeHtml(c.title_zh)}</td>
-            <td>${escapeHtml(c.teacher || "—")}</td>
-            <td>${escapeHtml(c.class_name || "—")}</td>
-            <td class="num">${c.registered} / ${c.cap ?? "不限"}</td>
-            <td class="num">${fmtPct(c.fill_rate)}</td>
-            <td class="num">${renderCompositeCell(c.composite_drop_rate, c.raw_composite_drop_rate, c.peak_registered, formatCompositeTooltip(c))}</td>
-            <td class="num">${fmtPct(c.drop_rate)}</td>
-          </tr>`
-          )
-          .join("")
-      : `<tr><td colspan="9" class="meta-note">無符合條件之課程明細</td></tr>`;
   }
 
   async function loadHistorical() {
@@ -2321,10 +3074,7 @@
       state.currentSchyy = y;
       state.currentSmt = s;
       state.coursePage = 1;
-      state.dropSubject = "";
-      state.dropTeacher = "";
       state.filterOptions = null;
-      state.dropOptions = null;
       const selectedSem = state.semesters.find((item) => `${item.schyy}:${item.smt}` === `${y}:${s}`);
       $("headerLastUpdated").textContent = selectedSem?.latest_captured_at
         ? `更新於 ${selectedSem.latest_captured_at.slice(0, 16).replace("T", " ")}`
@@ -2388,64 +3138,113 @@
       loadCourses().catch((e) => showToast(e.message, true));
     });
 
-    for (const tbodyId of ["tbodyCourses", "tbodyDropCourses", "tbodyRankCompositeDrop", "tbodyRankOver", "tbodyRankDrop", "tbodyRankChurn", "tbodyRankRisk"]) {
-      $(tbodyId).addEventListener("click", (ev) => {
-        const row = ev.target.closest("tr[data-code]");
-        if (row) openCourseModal(row.dataset.code).catch((e) => showToast(e.message, true));
+    $("tbodyCourses").addEventListener("click", (ev) => {
+      const cb = ev.target.closest('input[type="checkbox"][data-compare-code]');
+      if (cb) {
+        ev.stopPropagation();
+        const item = lastCourseItemsMap.get(cb.dataset.compareCode);
+        if (item) {
+          const ok = toggleCompareCourse(item);
+          if (!ok) cb.checked = false;
+          else cb.closest("tr")?.classList.toggle("row-selected", cb.checked);
+        }
+        return;
+      }
+      const tchBtn = ev.target.closest("[data-open-teacher]");
+      if (tchBtn) {
+        ev.stopPropagation();
+        jumpToTeacherTab(tchBtn.dataset.openTeacher);
+        return;
+      }
+      const row = ev.target.closest("tr[data-code]");
+      if (row) openCourseModal(row.dataset.code).catch((e) => showToast(e.message, true));
+    });
+
+    // 老師檔案與排行分頁事件
+    let teacherTimer = null;
+    $("teacherSearchInput").addEventListener("input", () => {
+      clearTimeout(teacherTimer);
+      teacherTimer = setTimeout(() => {
+        state.teacherPage = 1;
+        loadTeachers().catch((e) => showToast(e.message, true));
+      }, 220);
+    });
+    for (const id of ["teacherOnlyValid", "teacherSortSelect"]) {
+      $(id).addEventListener("change", () => {
+        state.teacherPage = 1;
+        loadTeachers().catch((e) => showToast(e.message, true));
       });
     }
-
-    for (const key of ["divId", "deptId", "gradeId", "secId", "commonId"]) {
-      $(CASCADE_GROUPS.drop[key]).addEventListener("change", () => {
-        applyCascadeChange(CASCADE_GROUPS.drop, key);
-        loadDropAnalysis().catch((err) => showToast(err.message, true));
-      });
-    }
-
-    $("dropSubjectSelect").addEventListener("change", (e) => {
-      state.dropSubject = e.target.value;
-      loadDropAnalysis().catch((err) => showToast(err.message, true));
+    $("btnTeacherPrev").addEventListener("click", () => {
+      if (state.teacherPage > 1) {
+        state.teacherPage -= 1;
+        loadTeachers().catch((e) => showToast(e.message, true));
+      }
     });
-    $("dropTeacherSelect").addEventListener("change", (e) => {
-      state.dropTeacher = e.target.value;
-      loadDropAnalysis().catch((err) => showToast(err.message, true));
+    $("btnTeacherNext").addEventListener("click", () => {
+      state.teacherPage += 1;
+      loadTeachers().catch((e) => showToast(e.message, true));
     });
-    $("btnDropReset").addEventListener("click", () => {
-      state.dropSubject = "";
-      state.dropTeacher = "";
-      state.classFilter = { division: "", department: "", grade: "", section: "", includeCommon: false };
-      saveClassFilter(state.classFilter);
-      const opts = state.filterOptions || state.dropOptions;
-      if (opts) syncAllCascadeGroups(opts);
-      loadDropAnalysis().catch((err) => showToast(err.message, true));
-    });
-    $("btnDropToCompare").addEventListener("click", () => {
-      state.compareBase = `${state.currentSchyy}-${state.currentSmt}`;
-      state.compareSubject = state.dropSubject;
-      state.compareTeacher = state.dropTeacher;
-      state.compareList = null;
-      document.querySelector('.tab-btn[data-tab="historical"]').click();
-    });
-    $("tbodyDropGroups").addEventListener("click", (ev) => {
-      const row = ev.target.closest("tr[data-subject]");
-      if (!row) return;
-      state.dropSubject = row.dataset.subject || "";
-      state.dropTeacher = row.dataset.teacher === "未標註教師" ? "" : (row.dataset.teacher || "");
-      loadDropAnalysis().catch((err) => showToast(err.message, true));
-    });
-    $("tbodyRankTeachers").addEventListener("click", (ev) => {
+    $("tbodyTeachers").addEventListener("click", (ev) => {
       const row = ev.target.closest("tr[data-teacher]");
+      if (row) openTeacherProfile(row.dataset.teacher).catch((e) => showToast(e.message, true));
+    });
+    $("btnCloseTeacherProfile").addEventListener("click", () => {
+      state.teacherProfileName = "";
+      $("teacherProfileCard").classList.add("hidden");
+    });
+    $("tbodyTpCourses").addEventListener("click", (ev) => {
+      const row = ev.target.closest("tr[data-course-key]");
       if (!row) return;
-      state.dropSubject = "";
-      state.dropTeacher = row.dataset.teacher || "";
-      loadDropAnalysis()
-        .then(() => window.scrollTo({ top: 0, behavior: "smooth" }))
-        .catch((err) => showToast(err.message, true));
+      const [y, s, code] = row.dataset.courseKey.split(":");
+      openCourseModal(code, y, s).catch((e) => showToast(e.message, true));
     });
 
+    // 單課決策彈窗事件
     $("btnCloseModal").addEventListener("click", () => $("courseModal").classList.add("hidden"));
     $("courseModal").addEventListener("click", (ev) => {
       if (ev.target === $("courseModal")) $("courseModal").classList.add("hidden");
+    });
+    $("btnModalToggleCompare").addEventListener("click", () => {
+      if (state.currentModalCourse) {
+        toggleCompareCourse(state.currentModalCourse);
+        loadCourses().catch(() => {});
+      }
+    });
+    $("modalTeacherSection").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-jump-teacher]");
+      if (!btn) return;
+      $("courseModal").classList.add("hidden");
+      jumpToTeacherTab(btn.dataset.jumpTeacher);
+    });
+    $("tbodyModalOtherTeachers").addEventListener("click", (ev) => {
+      const row = ev.target.closest("tr[data-switch-code]");
+      if (!row) return;
+      openCourseModal(row.dataset.switchCode, row.dataset.switchSchyy, row.dataset.switchSmt).catch((e) =>
+        showToast(e.message, true)
+      );
+    });
+
+    // 輕量比較清單與彈窗事件
+    $("btnOpenCompareModal").addEventListener("click", openCompareModal);
+    $("btnClearCompare").addEventListener("click", () => {
+      state.compareItems = [];
+      saveCompareList(state.compareItems);
+      syncCompareDock();
+      if (state.activeTab === "courses") loadCourses().catch(() => {});
+    });
+    $("btnCloseCompareModal").addEventListener("click", () => $("compareModal").classList.add("hidden"));
+    $("compareModal").addEventListener("click", (ev) => {
+      if (ev.target === $("compareModal")) $("compareModal").classList.add("hidden");
+    });
+    $("compareModalBody").addEventListener("click", (ev) => {
+      const rmBtn = ev.target.closest("[data-remove-compare]");
+      if (!rmBtn) return;
+      state.compareItems = state.compareItems.filter((x) => x.key !== rmBtn.dataset.removeCompare);
+      saveCompareList(state.compareItems);
+      syncCompareDock();
+      openCompareModal();
+      if (state.activeTab === "courses") loadCourses().catch(() => {});
     });
 
     $("heatmapMetricSelect").addEventListener("change", () =>
@@ -2457,8 +3256,6 @@
         loadHeatmap().catch((e) => showToast(e.message, true));
       });
     }
-
-    $("btnHistSearch").addEventListener("click", () => loadHistorical().catch((e) => showToast(e.message, true)));
 
     $("compareBaseSelect").addEventListener("change", (e) => {
       state.compareBase = e.target.value;

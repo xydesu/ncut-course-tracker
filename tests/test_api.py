@@ -74,33 +74,54 @@ def test_api_endpoints_and_scheduler_config(tmp_path: Path) -> None:
             '<select id="courseDeptFilter"',
             '<select id="courseGradeFilter"',
             '<select id="courseSectionFilter"',
-            '<select id="dropDivisionFilter"',
-            '<select id="dropDeptFilter"',
-            '<select id="dropGradeFilter"',
-            '<select id="dropSectionFilter"',
             '<select id="hmDivisionFilter"',
             '<select id="hmDeptFilter"',
             '<select id="hmGradeFilter"',
             '<select id="hmSectionFilter"',
             'id="ovIncludeCommon"',
             'id="courseIncludeCommon"',
-            'id="dropIncludeCommon"',
             'id="hmIncludeCommon"',
+            'id="tab-courses"',
+            'id="tab-teachers"',
+            'id="tab-heatmap"',
+            'id="tab-overview"',
+            'id="compareDock"',
+            'id="compareModal"',
+            'id="teacherProfileCard"',
         ):
             assert cid in r_index.text
-        assert "tbodyRankCompositeDrop" in r_index.text
+        assert 'value="teacher_composite_drop_rate:desc"' in r_index.text
         assert 'value="composite_drop_rate:desc"' in r_index.text
-        for old_id in ("ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter", "<datalist"):
+        for old_id in ("ovClassFilter", "courseClassFilter", "dropClassFilter", "hmClassFilter", "<datalist", "tab-rankings", "tab-historical"):
             assert old_id not in r_index.text
         for removed in ("tab-jobs", "btnHeaderScrape", "manualScrapeForm", "schedulerConfigForm"):
             assert removed not in r_index.text
 
         r_js = client.get("/static/app.js")
         assert r_js.status_code == 200
-        for token in ("classFilter", "syncAllCascadeGroups", "ncut_class_filter_v1", 'currentSchyy: ""', "computeGroupCompositeDropJs"):
+        for token in ("classFilter", "syncAllCascadeGroups", "ncut_class_filter_v1", "ncut_compare_list_v1", 'currentSchyy: ""', "openTeacherProfile"):
             assert token in r_js.text
-        for old_state in ("state.dropDivision", "state.dropDepartment", "state.dropGrade", "state.dropSection"):
-            assert old_state not in r_js.text
+
+        r_ins = client.get("/api/analytics/insights")
+        assert r_ins.status_code == 200
+        assert "effective_semesters" in r_ins.json()
+
+        r_tch = client.get("/api/analytics/teachers", params={"q": "朱漢興", "only_with_drop_data": "0"})
+        assert r_tch.status_code == 200
+        assert r_tch.json()["total"] == 1
+
+        r_tp = client.get("/api/analytics/teachers/朱漢興")
+        assert r_tp.status_code == 200
+        assert r_tp.json()["teacher"] == "朱漢興"
+        assert len(r_tp.json()["courses"]) == 1
+
+        r_dec = client.get("/api/analytics/courses/115/1/1309/decision")
+        assert r_dec.status_code == 200
+        dec = r_dec.json()
+        assert dec["course"]["code"] == "1309"
+        assert "historical_subject" in dec
+        assert "same_term_other_teachers" in dec
+        assert len(dec["teachers"]) == 1
 
         r_health = client.get("/api/health")
         assert r_health.status_code == 200

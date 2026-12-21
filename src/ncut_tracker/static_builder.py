@@ -15,6 +15,7 @@ from .analytics import (
     compute_semester_composite_prior,
     export_courses_csv,
     export_courses_json,
+    get_cross_semester_insights,
 )
 from .config import STATIC_DIR, get_db_path
 from .db import get_available_semesters, init_db
@@ -77,9 +78,26 @@ def build_static_site(
     data_dir = out_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    semesters = get_available_semesters(resolved_db)
+    insights = get_cross_semester_insights(resolved_db)
+    semesters = insights["semesters"]
     (data_dir / "semesters.json").write_text(
         json.dumps({"semesters": semesters}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    compact_teachers = [
+        {k: v for k, v in t.items() if k not in ("by_subject", "per_semester")}
+        for t in insights["teacher_profiles"]
+    ]
+    insights_payload = {
+        "semesters": insights["semesters"],
+        "effective_semesters": insights["effective_semesters"],
+        "global_prior": insights["global_prior"],
+        "benchmarks": insights["benchmarks"],
+        "teachers": compact_teachers,
+    }
+    (data_dir / "insights.json").write_text(
+        json.dumps(insights_payload, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
 
@@ -87,7 +105,8 @@ def build_static_site(
     for sem in semesters:
         schyy = str(sem["schyy"])
         smt = str(sem["smt"])
-        sem_dir = data_dir / f"{schyy}-{smt}"
+        label = f"{schyy}-{smt}"
+        sem_dir = data_dir / label
         sem_dir.mkdir(parents=True, exist_ok=True)
 
         metrics, runs, snaps_by_code = build_semester_metrics(
@@ -129,6 +148,7 @@ def build_static_site(
         bundle = {
             "schyy": schyy,
             "smt": smt,
+            "observation": insights["observations"].get(label),
             "composite_drop_prior": compute_semester_composite_prior(metrics),
             "runs": runs_summary,
             "courses": metrics,

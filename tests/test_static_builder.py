@@ -63,9 +63,18 @@ def test_build_static_site_and_checkpoint(tmp_path: Path) -> None:
 
     sem_json = json.loads((out_dir / "data" / "semesters.json").read_text(encoding="utf-8"))
     assert sem_json["semesters"][0]["schyy"] == "115"
+    assert "has_drop_data" in sem_json["semesters"][0]
+    assert "observation_label" in sem_json["semesters"][0]
+
+    insights_json = json.loads((out_dir / "data" / "insights.json").read_text(encoding="utf-8"))
+    assert "effective_semesters" in insights_json
+    assert "benchmarks" in insights_json
+    assert len(insights_json["teachers"]) == 1
+    assert "by_subject" not in insights_json["teachers"][0]
 
     bundle = json.loads((out_dir / "data" / "115-1" / "bundle.json").read_text(encoding="utf-8"))
     assert "composite_drop_prior" in bundle
+    assert "observation" in bundle
     assert len(bundle["courses"]) == 1
     assert "composite_drop_rate" in bundle["courses"][0]
     assert "raw_composite_drop_rate" in bundle["courses"][0]

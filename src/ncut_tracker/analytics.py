@@ -6,10 +6,12 @@ import csv
 import io
 import re
 from collections import defaultdict
+import math
 from pathlib import Path
 from statistics import median
 from typing import Any
 
+from .config import get_db_path
 from .db import (
     get_available_semesters,
     load_semester_courses_and_snapshots,
@@ -22,6 +24,9 @@ COMPOSITE_WEIGHT_DROP = 0.50
 COMPOSITE_WEIGHT_CUMULATIVE = 0.35
 COMPOSITE_WEIGHT_CHURN = 0.15
 COMPOSITE_PRIOR_STRENGTH = 15.0
+BENCHMARK_MIN_COURSES = 20
+
+_INSIGHTS_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 
 GRADE_ORDER = ["一年級", "二年級", "三年級", "四年級", "五年級", "不分年級"]
 SECTION_ORDER = ["甲班", "乙班", "丙班", "丁班", "戊班", "合班", "不分班"]
@@ -919,6 +924,7 @@ def query_courses(
         "churn_rate",
         "composite_drop_rate",
         "raw_composite_drop_rate",
+        "teacher_composite_drop_rate",
         "net_change",
         "last_delta",
         "drop_from_peak",
@@ -926,15 +932,24 @@ def query_courses(
     }
     key_name = sort_by if sort_by in valid_keys else "fill_rate"
 
-    def _sort_key(item: dict[str, Any]) -> tuple[int, Any]:
-        val = item.get(key_name)
-        if val is None:
-            return (1, 0)
-        return (0, val)
+    # 若跨學期洞察快取可用，先為每筆課程補上基準標籤與老師跨學期綜合退選率
+    enriched_filtered = filtered
+    obs_info: dict[str, Any] | None = None
+    try:
+        insights = get_cross_semester_insights(db_path)
+        obs_info = insights["observations"].get(f"{schyy}-{smt}")
+        benchmarks = insights["benchmarks"]
+        teacher_map = insights["teacher_index"]
+        enriched_filtered = [
+            _enrich_course_with_insights(item, obs_info, benchmarks, teacher_map)
+            for item in filtered
+        ]
+    except Exception:
+        enriched_filtered = filtered
 
     # 先將 None 永遠排到最後，其餘依方向排序
-    non_null = [x for x in filtered if x.get(key_name) is not None]
-    null_items = [x for x in filtered if x.get(key_name) is None]
+    non_null = [x for x in enriched_filtered if x.get(key_name) is not None]
+    null_items = [x for x in enriched_filtered if x.get(key_name) is None]
     non_null.sort(key=lambda x: x[key_name], reverse=reverse)
     ordered = non_null + null_items
 
@@ -951,6 +966,7 @@ def query_courses(
         "page": page,
         "page_size": page_size,
         "total_pages": total_pages,
+        "semester_observation": obs_info,
     }
 
 
@@ -1875,4 +1891,740 @@ def export_courses_json(
         "snapshot_runs": len(runs),
         "total_exported": len(filtered),
         "courses": filtered,
+    }
+
+
+def summarize_semester_observation(
+    metrics: list[dict[str, Any]],
+    runs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """判定單一學期是否具備有效退選觀測變化，避免學期結束後重複快照造成假 0%。"""
+    run_count = len(runs)
+    multi_courses = [m for m in metrics if int(m.get("snapshot_count") or 0) >= 2]
+    changed_courses = [
+        m
+        for m in multi_courses
+        if int(m.get("peak_registered") or 0) > int(m.get("min_registered") or 0)
+    ]
+    obs_times = [r.get("finished_at") or r.get("started_at") or "" for r in runs if r.get("finished_at") or r.get("started_at")]
+    obs_start = obs_times[0] if obs_times else None
+    obs_end = obs_times[-1] if obs_times else None
+    has_drop_data = len(changed_courses) > 0
+
+    if run_count <= 1:
+        label = "單次快照（無退選率）"
+    elif has_drop_data:
+        label = f"有效退選觀測（{run_count} 次快照，{len(changed_courses)} 門變動）"
+    else:
+        label = f"無有效退選觀測（{run_count} 次快照，0 門變動）"
+
+    return {
+        "run_count": run_count,
+        "course_count": len(metrics),
+        "multi_snap_courses": len(multi_courses),
+        "changed_courses": len(changed_courses),
+        "has_drop_data": has_drop_data,
+        "obs_start": obs_start,
+        "obs_end": obs_end,
+        "observation_label": label,
+    }
+
+
+def _compute_rate_stats(values: list[float], scope_label: str) -> dict[str, Any] | None:
+    if not values:
+        return None
+    n = len(values)
+    mean_val = sum(values) / n
+    if n >= 2:
+        var = sum((v - mean_val) ** 2 for v in values) / n
+        std_val = math.sqrt(var)
+    else:
+        std_val = 0.0
+    return {
+        "scope": scope_label,
+        "count": n,
+        "mean": round(mean_val, 4),
+        "std": round(std_val, 4),
+    }
+
+
+def compute_drop_benchmarks(effective_courses: list[dict[str, Any]]) -> dict[str, Any]:
+    """依有效退選學期之課程綜合退選率，建立全校與各修別基準統計。"""
+    overall_vals = [
+        float(m["composite_drop_rate"])
+        for m in effective_courses
+        if m.get("composite_drop_rate") is not None and int(m.get("peak_registered") or 0) > 0
+    ]
+    overall = _compute_rate_stats(overall_vals, "全校平均")
+
+    by_type_raw: dict[str, list[float]] = defaultdict(list)
+    for m in effective_courses:
+        if m.get("composite_drop_rate") is None or int(m.get("peak_registered") or 0) <= 0:
+            continue
+        ct = (m.get("course_type") or "").strip()
+        if ct:
+            by_type_raw[ct].append(float(m["composite_drop_rate"]))
+
+    by_course_type: dict[str, dict[str, Any]] = {}
+    for ct, vals in by_type_raw.items():
+        if len(vals) >= BENCHMARK_MIN_COURSES:
+            stat = _compute_rate_stats(vals, ct)
+            if stat is not None:
+                by_course_type[ct] = stat
+
+    return {
+        "min_courses": BENCHMARK_MIN_COURSES,
+        "overall": overall,
+        "by_course_type": by_course_type,
+    }
+
+
+def resolve_benchmark_for_course_type(
+    benchmarks: dict[str, Any],
+    course_type: str = "",
+) -> dict[str, Any] | None:
+    """優先取用樣本數足夠的同修別基準，否則退回全校平均。"""
+    ct = (course_type or "").strip()
+    by_type = benchmarks.get("by_course_type") or {}
+    if ct and ct in by_type:
+        return by_type[ct]
+    return benchmarks.get("overall")
+
+
+def classify_drop_level(
+    rate: float | None,
+    benchmark: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """依綜合退選率相對基準平均與標準差判定 偏低 / 普通 / 偏高。"""
+    if rate is None or benchmark is None:
+        return {
+            "level": "no_data",
+            "label": "無資料",
+            "diff": None,
+            "benchmark_scope": benchmark.get("scope", "") if benchmark else "",
+            "benchmark_mean": benchmark.get("mean") if benchmark else None,
+        }
+    mean_val = float(benchmark["mean"])
+    rate_val = float(rate)
+    diff = round(rate_val - mean_val, 4)
+    # 退選率呈右偏分佈，以相對比例搭配最小絕對差值避免「偏低」不可達
+    if rate_val <= mean_val * 0.65 and diff <= -0.0015:
+        level, label = "low", "偏低"
+    elif rate_val >= mean_val * 1.6 and diff >= 0.003:
+        level, label = "high", "偏高"
+    else:
+        level, label = "normal", "普通"
+    return {
+        "level": level,
+        "label": label,
+        "diff": diff,
+        "benchmark_scope": benchmark.get("scope", "全校平均"),
+        "benchmark_mean": round(mean_val, 4),
+    }
+
+
+def _aggregate_drop_metrics_raw(items: list[dict[str, Any]], prior_rate: float | None) -> dict[str, Any]:
+    """彙總一組課程的原始與平滑退選率（僅納入具多筆快照之有效樣本）。"""
+    valid_comp = [
+        x
+        for x in items
+        if x.get("raw_composite_drop_rate") is not None and int(x.get("peak_registered") or 0) > 0
+    ]
+    total_peak = sum(int(x.get("peak_registered") or 0) for x in valid_comp)
+    total_drop_from_peak = sum(int(x.get("drop_from_peak") or 0) for x in valid_comp)
+    total_initial = sum(int(x.get("initial_registered") or 0) for x in valid_comp)
+    total_adds = sum(int(x.get("cumulative_adds") or 0) for x in valid_comp)
+    total_drops = sum(int(x.get("cumulative_drops") or 0) for x in valid_comp)
+    total_cap_for_churn = sum(
+        int(x["cap"]) if (x.get("cap") is not None and int(x["cap"]) > 0) else int(x.get("peak_registered") or 0)
+        for x in valid_comp
+    )
+
+    raw_comp: float | None = None
+    smoothed_comp: float | None = None
+    if valid_comp and total_peak > 0:
+        raw_comp = round(
+            sum(int(x["peak_registered"]) * float(x["raw_composite_drop_rate"]) for x in valid_comp)
+            / total_peak,
+            4,
+        )
+        smoothed_comp = _apply_bayesian_shrinkage(raw_comp, total_peak, prior_rate)
+
+    drop_rate = round(total_drop_from_peak / total_peak, 4) if (valid_comp and total_peak > 0) else None
+    total_ever = total_initial + total_adds
+    cumulative_drop_rate = round(total_drops / total_ever, 4) if (valid_comp and total_ever > 0) else None
+    churn_rate = (
+        round((total_adds + total_drops) / total_cap_for_churn, 4)
+        if (valid_comp and total_cap_for_churn > 0)
+        else None
+    )
+
+    return {
+        "effective_course_count": len(valid_comp),
+        "effective_peak_registered": total_peak,
+        "drop_from_peak": total_drop_from_peak,
+        "drop_rate": drop_rate,
+        "cumulative_adds": total_adds,
+        "cumulative_drops": total_drops,
+        "cumulative_drop_rate": cumulative_drop_rate,
+        "churn_rate": churn_rate,
+        "raw_composite_drop_rate": raw_comp,
+        "composite_drop_rate": smoothed_comp,
+    }
+
+
+def _compact_course_record(m: dict[str, Any], has_drop_data: bool) -> dict[str, Any]:
+    return {
+        "schyy": m["schyy"],
+        "smt": m["smt"],
+        "label": f"{m['schyy']}-{m['smt']}",
+        "code": m["code"],
+        "title_zh": m.get("title_zh", ""),
+        "teacher": m.get("teacher", ""),
+        "course_type": m.get("course_type", ""),
+        "class_name": m.get("class_name", ""),
+        "department": m.get("department", ""),
+        "division_name": m.get("division_name", ""),
+        "schedule_raw": m.get("schedule_raw", ""),
+        "registered": int(m.get("registered") or 0),
+        "cap": m.get("cap"),
+        "fill_rate": m.get("fill_rate"),
+        "peak_registered": int(m.get("peak_registered") or 0),
+        "drop_from_peak": int(m.get("drop_from_peak") or 0) if has_drop_data else 0,
+        "drop_rate": m.get("drop_rate") if has_drop_data else None,
+        "cumulative_drop_rate": m.get("cumulative_drop_rate") if has_drop_data else None,
+        "churn_rate": m.get("churn_rate") if has_drop_data else None,
+        "raw_composite_drop_rate": m.get("raw_composite_drop_rate") if has_drop_data else None,
+        "composite_drop_rate": m.get("composite_drop_rate") if has_drop_data else None,
+        "snapshot_count": int(m.get("snapshot_count") or 0),
+        "has_drop_data": has_drop_data,
+        "enrollment_status": m.get("enrollment_status", ""),
+    }
+
+
+def _cache_key_for_db(db_path: str | Path | None) -> tuple[str, int, int] | None:
+    try:
+        resolved = get_db_path(db_path)
+        st = resolved.stat()
+        return (str(resolved.resolve()), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def build_cross_semester_insights(db_path: str | Path | None) -> dict[str, Any]:
+    """跨所有學期計算有效退選判定、修別基準統計與教師完整跨學期彙總索引。"""
+    semesters = get_available_semesters(db_path)
+    semesters_desc = sorted(
+        semesters, key=lambda s: (-int(s["schyy"]), -int(s["smt"]))
+    )
+
+    observations: dict[str, dict[str, Any]] = {}
+    semester_metrics_map: dict[str, list[dict[str, Any]]] = {}
+    semester_list_out: list[dict[str, Any]] = []
+    effective_labels: list[str] = []
+    all_effective_courses: list[dict[str, Any]] = []
+
+    for sem in semesters_desc:
+        schyy = str(sem["schyy"])
+        smt = str(sem["smt"])
+        label = f"{schyy}-{smt}"
+        metrics, runs, _ = build_semester_metrics(db_path, schyy=schyy, smt=smt)
+        obs = summarize_semester_observation(metrics, runs)
+        observations[label] = obs
+        semester_metrics_map[label] = metrics
+        if obs["has_drop_data"]:
+            effective_labels.append(label)
+            all_effective_courses.extend(metrics)
+        semester_list_out.append(
+            {
+                "schyy": schyy,
+                "smt": smt,
+                "label": label,
+                "course_count": int(sem["course_count"]),
+                "run_count": int(obs["run_count"]),
+                "latest_captured_at": sem.get("latest_captured_at"),
+                **{k: obs[k] for k in ("multi_snap_courses", "changed_courses", "has_drop_data", "obs_start", "obs_end", "observation_label")},
+            }
+        )
+
+    global_prior = compute_semester_composite_prior(all_effective_courses)
+    benchmarks = compute_drop_benchmarks(all_effective_courses)
+
+    # 依教師收集所有學期課程
+    teacher_all_courses: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    for label, metrics in semester_metrics_map.items():
+        for m in metrics:
+            for tname in _split_teachers(m.get("teacher", "")):
+                teacher_all_courses[tname].append((label, m))
+
+    teacher_index: dict[str, dict[str, Any]] = {}
+    teacher_profiles: list[dict[str, Any]] = []
+
+    for tname, pairs in teacher_all_courses.items():
+        all_items = [m for _, m in pairs]
+        eff_items = [
+            m
+            for label, m in pairs
+            if observations[label]["has_drop_data"] and m.get("raw_composite_drop_rate") is not None
+        ]
+        eff_sems = sorted(
+            {label for label, m in pairs if observations[label]["has_drop_data"] and m.get("raw_composite_drop_rate") is not None},
+            reverse=True,
+        )
+        all_sems = sorted({label for label, _ in pairs}, reverse=True)
+        capped = [x for x in all_items if x.get("cap") is not None and int(x["cap"]) > 0]
+        frs = [float(x["fill_rate"]) for x in capped if x.get("fill_rate") is not None]
+
+        agg_all = _aggregate_drop_metrics_raw(eff_items, global_prior)
+        bench = classify_drop_level(agg_all["composite_drop_rate"], benchmarks.get("overall"))
+
+        # 依修別拆解
+        by_type_groups: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+        by_subj_groups: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+        by_sem_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for label, m in pairs:
+            ct = (m.get("course_type") or "未分類").strip() or "未分類"
+            by_type_groups[ct].append((label, m))
+            subj = (m.get("title_zh") or m.get("raw_title") or "").strip()
+            if subj:
+                by_subj_groups[subj].append((label, m))
+            by_sem_groups[label].append(m)
+
+        by_course_type_rows: list[dict[str, Any]] = []
+        for ct, g_pairs in by_type_groups.items():
+            g_all = [m for _, m in g_pairs]
+            g_eff = [
+                m
+                for label, m in g_pairs
+                if observations[label]["has_drop_data"] and m.get("raw_composite_drop_rate") is not None
+            ]
+            g_agg = _aggregate_drop_metrics_raw(g_eff, global_prior)
+            ct_bench = resolve_benchmark_for_course_type(benchmarks, ct)
+            g_cls = classify_drop_level(g_agg["composite_drop_rate"], ct_bench)
+            g_frs = [float(x["fill_rate"]) for x in g_all if x.get("fill_rate") is not None]
+            by_course_type_rows.append(
+                {
+                    "course_type": ct,
+                    "course_count": len(g_all),
+                    "total_registered": sum(int(x.get("registered") or 0) for x in g_all),
+                    "avg_fill_rate": round(sum(g_frs) / len(g_frs), 4) if g_frs else None,
+                    **g_agg,
+                    "benchmark_level": g_cls["level"],
+                    "benchmark_label": g_cls["label"],
+                    "benchmark_scope": g_cls["benchmark_scope"],
+                    "benchmark_mean": g_cls["benchmark_mean"],
+                    "benchmark_diff": g_cls["diff"],
+                }
+            )
+        by_course_type_rows.sort(key=lambda r: (-r["course_count"], -(r["composite_drop_rate"] or 0.0)))
+
+        by_subject_rows: list[dict[str, Any]] = []
+        for subj, g_pairs in by_subj_groups.items():
+            g_all = [m for _, m in g_pairs]
+            g_eff = [
+                m
+                for label, m in g_pairs
+                if observations[label]["has_drop_data"] and m.get("raw_composite_drop_rate") is not None
+            ]
+            g_agg = _aggregate_drop_metrics_raw(g_eff, global_prior)
+            primary_ct = (g_all[0].get("course_type") or "").strip()
+            ct_bench = resolve_benchmark_for_course_type(benchmarks, primary_ct)
+            g_cls = classify_drop_level(g_agg["composite_drop_rate"], ct_bench)
+            g_frs = [float(x["fill_rate"]) for x in g_all if x.get("fill_rate") is not None]
+            by_subject_rows.append(
+                {
+                    "subject": subj,
+                    "course_type": primary_ct,
+                    "semesters": sorted({label for label, _ in g_pairs}, reverse=True),
+                    "course_count": len(g_all),
+                    "total_registered": sum(int(x.get("registered") or 0) for x in g_all),
+                    "avg_fill_rate": round(sum(g_frs) / len(g_frs), 4) if g_frs else None,
+                    **g_agg,
+                    "benchmark_level": g_cls["level"],
+                    "benchmark_label": g_cls["label"],
+                    "benchmark_diff": g_cls["diff"],
+                }
+            )
+        by_subject_rows.sort(
+            key=lambda r: (
+                0 if r["composite_drop_rate"] is not None else 1,
+                -(r["composite_drop_rate"] or 0.0),
+                -r["course_count"],
+            )
+        )
+
+        per_sem_rows: list[dict[str, Any]] = []
+        for label in sorted(by_sem_groups.keys(), reverse=True):
+            g_all = by_sem_groups[label]
+            obs = observations[label]
+            g_eff = (
+                [x for x in g_all if x.get("raw_composite_drop_rate") is not None]
+                if obs["has_drop_data"]
+                else []
+            )
+            g_agg = _aggregate_drop_metrics_raw(g_eff, global_prior)
+            g_frs = [float(x["fill_rate"]) for x in g_all if x.get("fill_rate") is not None]
+            per_sem_rows.append(
+                {
+                    "label": label,
+                    "schyy": label.split("-")[0],
+                    "smt": label.split("-")[1],
+                    "has_drop_data": obs["has_drop_data"],
+                    "observation_label": obs["observation_label"],
+                    "run_count": obs["run_count"],
+                    "course_count": len(g_all),
+                    "total_registered": sum(int(x.get("registered") or 0) for x in g_all),
+                    "avg_fill_rate": round(sum(g_frs) / len(g_frs), 4) if g_frs else None,
+                    **g_agg,
+                }
+            )
+
+        departments = sorted({(x.get("department") or "").strip() for x in all_items if (x.get("department") or "").strip()})
+        max_snap = max((int(x.get("snapshot_count") or 0) for x in eff_items), default=max((int(x.get("snapshot_count") or 0) for x in all_items), default=0))
+
+        summary = {
+            "teacher": tname,
+            "departments": departments[:5],
+            "total_course_count": len(all_items),
+            "total_semester_count": len(all_sems),
+            "effective_semester_count": len(eff_sems),
+            "effective_semesters": eff_sems,
+            "total_registered": sum(int(x.get("registered") or 0) for x in all_items),
+            "avg_fill_rate": round(sum(frs) / len(frs), 4) if frs else None,
+            "over_enrolled_count": sum(1 for x in all_items if x.get("enrollment_status") == "over_enrolled"),
+            "max_snapshot_count": max_snap,
+            **agg_all,
+            "benchmark_level": bench["level"],
+            "benchmark_label": bench["label"],
+            "benchmark_scope": bench["benchmark_scope"],
+            "benchmark_mean": bench["benchmark_mean"],
+            "benchmark_diff": bench["diff"],
+        }
+        teacher_index[tname] = summary
+        teacher_profiles.append(
+            {
+                **summary,
+                "by_course_type": by_course_type_rows,
+                "by_subject": by_subject_rows,
+                "per_semester": per_sem_rows,
+            }
+        )
+
+    teacher_profiles.sort(
+        key=lambda r: (
+            0 if r["composite_drop_rate"] is not None else 1,
+            -(r["composite_drop_rate"] or 0.0),
+            -r["total_registered"],
+            r["teacher"],
+        )
+    )
+
+    return {
+        "semesters": semester_list_out,
+        "observations": observations,
+        "effective_semesters": effective_labels,
+        "global_prior": global_prior,
+        "benchmarks": benchmarks,
+        "teacher_index": teacher_index,
+        "teacher_profiles": teacher_profiles,
+    }
+
+
+def get_cross_semester_insights(db_path: str | Path | None) -> dict[str, Any]:
+    """取得含 mtime 失效機制的跨學期分析洞察快取。"""
+    key = _cache_key_for_db(db_path)
+    if key is not None and key in _INSIGHTS_CACHE:
+        return _INSIGHTS_CACHE[key]
+    data = build_cross_semester_insights(db_path)
+    if key is not None:
+        if len(_INSIGHTS_CACHE) >= 8:
+            _INSIGHTS_CACHE.clear()
+        _INSIGHTS_CACHE[key] = data
+    return data
+
+
+def get_semester_observations(db_path: str | Path | None) -> list[dict[str, Any]]:
+    """回傳各學期列表與有效退選觀測狀態。"""
+    return get_cross_semester_insights(db_path)["semesters"]
+
+
+def _enrich_course_with_insights(
+    item: dict[str, Any],
+    obs_info: dict[str, Any] | None,
+    benchmarks: dict[str, Any],
+    teacher_index: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    has_drop_data = bool(obs_info.get("has_drop_data")) if obs_info else (item.get("raw_composite_drop_rate") is not None)
+    ct_bench = resolve_benchmark_for_course_type(benchmarks, item.get("course_type", ""))
+    course_rate = item.get("composite_drop_rate") if has_drop_data else None
+    course_cls = classify_drop_level(course_rate, ct_bench)
+
+    names = _split_teachers(item.get("teacher", ""))
+    primary_name = names[0] if names else ""
+    t_summary = teacher_index.get(primary_name) if primary_name else None
+
+    out = dict(item)
+    out["semester_has_drop_data"] = has_drop_data
+    out["benchmark_level"] = course_cls["level"]
+    out["benchmark_label"] = course_cls["label"]
+    out["benchmark_scope"] = course_cls["benchmark_scope"]
+    out["benchmark_mean"] = course_cls["benchmark_mean"]
+    out["benchmark_diff"] = course_cls["diff"]
+    if t_summary:
+        out["teacher_name_primary"] = primary_name
+        out["teacher_composite_drop_rate"] = t_summary.get("composite_drop_rate")
+        out["teacher_raw_composite_drop_rate"] = t_summary.get("raw_composite_drop_rate")
+        out["teacher_benchmark_level"] = t_summary.get("benchmark_level", "no_data")
+        out["teacher_benchmark_label"] = t_summary.get("benchmark_label", "無資料")
+        out["teacher_effective_course_count"] = t_summary.get("effective_course_count", 0)
+        out["teacher_effective_semester_count"] = t_summary.get("effective_semester_count", 0)
+        out["teacher_total_course_count"] = t_summary.get("total_course_count", 0)
+        out["teacher_snapshot_count"] = t_summary.get("max_snapshot_count", 0)
+    else:
+        out["teacher_name_primary"] = primary_name
+        out["teacher_composite_drop_rate"] = None
+        out["teacher_raw_composite_drop_rate"] = None
+        out["teacher_benchmark_level"] = "no_data"
+        out["teacher_benchmark_label"] = "無資料"
+        out["teacher_effective_course_count"] = 0
+        out["teacher_effective_semester_count"] = 0
+        out["teacher_total_course_count"] = 0
+        out["teacher_snapshot_count"] = 0
+    return out
+
+
+def query_teachers(
+    db_path: str | Path | None,
+    *,
+    q: str = "",
+    sort_by: str = "composite_drop_rate",
+    sort_dir: str = "desc",
+    min_effective_courses: int = 0,
+    only_with_drop_data: bool = False,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict[str, Any]:
+    """跨學期搜尋、篩選、排序與分頁老師綜合退選表現。"""
+    insights = get_cross_semester_insights(db_path)
+    q_norm = q.strip().lower()
+    profiles = insights["teacher_profiles"]
+
+    filtered: list[dict[str, Any]] = []
+    for p in profiles:
+        if only_with_drop_data and p.get("composite_drop_rate") is None:
+            continue
+        if int(p.get("effective_course_count") or 0) < int(min_effective_courses):
+            continue
+        if q_norm:
+            hay = " ".join(
+                [p["teacher"], " ".join(p.get("departments") or [])]
+                + [s.get("subject", "") for s in (p.get("by_subject") or [])[:30]]
+            ).lower()
+            if q_norm not in hay:
+                continue
+        filtered.append(p)
+
+    valid_keys = {
+        "composite_drop_rate",
+        "drop_rate",
+        "cumulative_drop_rate",
+        "churn_rate",
+        "total_registered",
+        "total_course_count",
+        "effective_course_count",
+        "avg_fill_rate",
+        "over_enrolled_count",
+        "teacher",
+    }
+    key_name = sort_by if sort_by in valid_keys else "composite_drop_rate"
+    reverse = sort_dir.lower() != "asc"
+
+    non_null = [x for x in filtered if x.get(key_name) is not None]
+    null_items = [x for x in filtered if x.get(key_name) is None]
+    non_null.sort(key=lambda x: x[key_name], reverse=reverse)
+    ordered = non_null + null_items
+
+    total = len(ordered)
+    page_size = max(1, min(200, int(page_size)))
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = max(1, min(total_pages, int(page)))
+    start = (page - 1) * page_size
+    end = start + page_size
+
+    # 列表頁僅回傳摘要欄位，避免一次回傳過大 JSON
+    summary_items = [
+        {k: v for k, v in item.items() if k not in ("by_course_type", "by_subject", "per_semester")}
+        for item in ordered[start:end]
+    ]
+
+    return {
+        "items": summary_items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "global_prior": insights["global_prior"],
+        "effective_semesters": insights["effective_semesters"],
+        "benchmarks": insights["benchmarks"],
+    }
+
+
+def get_teacher_profile(
+    db_path: str | Path | None,
+    *,
+    teacher_name: str,
+) -> dict[str, Any] | None:
+    """取得單一老師的跨學期完整檔案（依修別、依課名、依學期與課程明細）。"""
+    target = teacher_name.strip()
+    if not target:
+        return None
+    insights = get_cross_semester_insights(db_path)
+    profile = next((p for p in insights["teacher_profiles"] if p["teacher"] == target), None)
+    if profile is None:
+        return None
+
+    courses_list: list[dict[str, Any]] = []
+    for sem in insights["semesters"]:
+        schyy, smt = sem["schyy"], sem["smt"]
+        has_drop = bool(sem["has_drop_data"])
+        metrics, _, _ = build_semester_metrics(db_path, schyy=schyy, smt=smt)
+        for m in metrics:
+            if target in _split_teachers(m.get("teacher", "")):
+                courses_list.append(_compact_course_record(m, has_drop))
+
+    return {
+        **profile,
+        "courses": courses_list,
+        "global_prior": insights["global_prior"],
+        "effective_semesters": insights["effective_semesters"],
+        "benchmarks": insights["benchmarks"],
+    }
+
+
+def get_course_decision_detail(
+    db_path: str | Path | None,
+    *,
+    schyy: str,
+    smt: str,
+    code: str,
+) -> dict[str, Any] | None:
+    """取得單一課程的四區選課決策詳情（快照、老師檔案拆解、歷年同課雙軌、同課其他老師）。"""
+    base_hist = get_course_history(db_path, schyy=schyy, smt=smt, code=code)
+    if base_hist is None:
+        return None
+
+    insights = get_cross_semester_insights(db_path)
+    obs_info = insights["observations"].get(f"{schyy}-{smt}")
+    benchmarks = insights["benchmarks"]
+    global_prior = insights["global_prior"]
+    course_raw = base_hist["course"]
+    course = _enrich_course_with_insights(
+        course_raw, obs_info, benchmarks, insights["teacher_index"]
+    )
+    target_title = (course.get("title_zh") or "").strip()
+    course_teachers = _split_teachers(course.get("teacher", ""))
+    course_teachers_set = set(course_teachers)
+
+    # 區 2：授課老師跨學期檔案拆解（支援合授多位老師）
+    teacher_details: list[dict[str, Any]] = []
+    for tname in course_teachers:
+        prof = next((p for p in insights["teacher_profiles"] if p["teacher"] == tname), None)
+        if prof is not None:
+            teacher_details.append(prof)
+
+    # 區 3 & 4：歷年同中文課名雙軌紀錄 + 本學期同課名其他老師橫向比較
+    all_by_sem: list[dict[str, Any]] = []
+    same_teacher_by_sem: list[dict[str, Any]] = []
+    all_eff_items: list[dict[str, Any]] = []
+    same_eff_items: list[dict[str, Any]] = []
+    same_term_others: list[dict[str, Any]] = []
+
+    if target_title:
+        for sem in insights["semesters"]:
+            s_schyy, s_smt = sem["schyy"], sem["smt"]
+            s_label = sem["label"]
+            has_drop = bool(sem["has_drop_data"])
+            metrics, _, _ = build_semester_metrics(db_path, schyy=s_schyy, smt=s_smt)
+            same_title_items = [
+                m for m in metrics if (m.get("title_zh") or "").strip() == target_title
+            ]
+            if not same_title_items:
+                continue
+
+            if s_schyy == schyy and s_smt == smt:
+                for m in same_title_items:
+                    if m["code"] == code:
+                        continue
+                    enriched_other = _enrich_course_with_insights(
+                        m, obs_info, benchmarks, insights["teacher_index"]
+                    )
+                    same_term_others.append(enriched_other)
+
+            # 全部老師彙總
+            eff_all = [x for x in same_title_items if has_drop and x.get("raw_composite_drop_rate") is not None]
+            agg_all = _aggregate_drop_metrics_raw(eff_all, global_prior)
+            all_eff_items.extend(eff_all)
+            frs_all = [float(x["fill_rate"]) for x in same_title_items if x.get("fill_rate") is not None]
+            all_by_sem.append(
+                {
+                    "schyy": s_schyy,
+                    "smt": s_smt,
+                    "label": s_label,
+                    "has_drop_data": has_drop,
+                    "observation_label": sem["observation_label"],
+                    "course_count": len(same_title_items),
+                    "total_registered": sum(int(x.get("registered") or 0) for x in same_title_items),
+                    "avg_fill_rate": round(sum(frs_all) / len(frs_all), 4) if frs_all else None,
+                    **agg_all,
+                }
+            )
+
+            # 本課老師彙總
+            same_tch_items = [
+                m
+                for m in same_title_items
+                if course_teachers_set and bool(course_teachers_set.intersection(_split_teachers(m.get("teacher", ""))))
+            ]
+            if same_tch_items:
+                eff_same = [x for x in same_tch_items if has_drop and x.get("raw_composite_drop_rate") is not None]
+                agg_same = _aggregate_drop_metrics_raw(eff_same, global_prior)
+                same_eff_items.extend(eff_same)
+                frs_same = [float(x["fill_rate"]) for x in same_tch_items if x.get("fill_rate") is not None]
+                same_teacher_by_sem.append(
+                    {
+                        "schyy": s_schyy,
+                        "smt": s_smt,
+                        "label": s_label,
+                        "has_drop_data": has_drop,
+                        "observation_label": sem["observation_label"],
+                        "course_count": len(same_tch_items),
+                        "total_registered": sum(int(x.get("registered") or 0) for x in same_tch_items),
+                        "avg_fill_rate": round(sum(frs_same) / len(frs_same), 4) if frs_same else None,
+                        **agg_same,
+                    }
+                )
+
+    same_term_others.sort(
+        key=lambda x: (
+            0 if x.get("teacher_composite_drop_rate") is not None else 1,
+            x.get("teacher_composite_drop_rate") or 0.0,
+            x.get("code", ""),
+        )
+    )
+
+    return {
+        "course": course,
+        "semester_observation": obs_info,
+        "history": base_hist["history"],
+        "global_prior": global_prior,
+        "benchmarks": benchmarks,
+        "teachers": teacher_details,
+        "historical_subject": {
+            "subject": target_title,
+            "all_teachers_summary": _aggregate_drop_metrics_raw(all_eff_items, global_prior),
+            "same_teacher_summary": _aggregate_drop_metrics_raw(same_eff_items, global_prior),
+            "all_teachers_by_semester": all_by_sem,
+            "same_teacher_by_semester": same_teacher_by_sem,
+        },
+        "same_term_other_teachers": same_term_others,
     }
