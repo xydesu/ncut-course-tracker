@@ -149,6 +149,7 @@
   const COMPOSITE_PRIOR_STRENGTH = 15;
   const COMPOSITE_TOOLTIP =
     "綜合退選率 = 貝氏平滑(自高點×50% + 累計×35% + 換手(上限100%)×15%，先驗 m=15)，群組採高點人數加權";
+  const BENCHMARK_MIN_SAMPLE_PEAK = 5;
 
   function computeRawCompositeDropJs(dropRate, cumulativeDropRate, churnRate) {
     const parts = [];
@@ -303,7 +304,7 @@
     return benchmarks?.overall || null;
   }
 
-  function classifyDropLevelJs(rate, benchmark) {
+  function classifyDropLevelJs(rate, benchmark, sampleSize = null) {
     if (rate === null || rate === undefined || !benchmark) {
       return {
         level: "no_data",
@@ -316,6 +317,15 @@
     const meanVal = Number(benchmark.mean);
     const rateVal = Number(rate);
     const diff = Number((rateVal - meanVal).toFixed(4));
+    if (sampleSize !== null && sampleSize !== undefined && Number(sampleSize) < BENCHMARK_MIN_SAMPLE_PEAK) {
+      return {
+        level: "low_sample",
+        label: "樣本少",
+        diff,
+        benchmark_scope: benchmark.scope || "全校平均",
+        benchmark_mean: Number(meanVal.toFixed(4)),
+      };
+    }
     let level = "normal";
     let label = "普通";
     if (rateVal <= meanVal * 0.65 && diff <= -0.0015) {
@@ -336,17 +346,23 @@
 
   function enrichCourseWithInsightsJs(item, obsInfo, insights) {
     const hasDrop = obsInfo ? Boolean(obsInfo.has_drop_data) : item.raw_composite_drop_rate !== null;
+    const peakVal = Number(item.peak_registered || 0);
     const benchmarks = insights?.benchmarks || {};
     const ctBench = resolveBenchmarkJs(benchmarks, item.course_type);
-    const courseRate = hasDrop ? item.composite_drop_rate : null;
-    const cls = classifyDropLevelJs(courseRate, ctBench);
+    const courseRate = hasDrop && peakVal > 0 ? item.composite_drop_rate : null;
+    const courseRawRate = hasDrop && peakVal > 0 ? item.raw_composite_drop_rate : null;
+    const cls = classifyDropLevelJs(courseRate, ctBench, peakVal);
     const names = splitTeachersJs(item.teacher);
     const primary = names[0] || "";
     const tMap = insights?._teacherMap;
     const tSum = primary && tMap ? tMap.get(primary) : null;
+    const tPeak = tSum ? Number(tSum.effective_peak_registered || 0) : 0;
+    const tCls = tSum ? classifyDropLevelJs(tSum.composite_drop_rate, benchmarks.overall || null, tPeak) : { level: "no_data", label: "無資料" };
 
     return {
       ...item,
+      composite_drop_rate: courseRate,
+      raw_composite_drop_rate: courseRawRate,
       semester_has_drop_data: hasDrop,
       benchmark_level: cls.level,
       benchmark_label: cls.label,
@@ -356,9 +372,10 @@
       teacher_name_primary: primary,
       teacher_composite_drop_rate: tSum ? tSum.composite_drop_rate : null,
       teacher_raw_composite_drop_rate: tSum ? tSum.raw_composite_drop_rate : null,
-      teacher_benchmark_level: tSum ? tSum.benchmark_level : "no_data",
-      teacher_benchmark_label: tSum ? tSum.benchmark_label : "無資料",
+      teacher_benchmark_level: tCls.level,
+      teacher_benchmark_label: tCls.label,
       teacher_effective_course_count: tSum ? tSum.effective_course_count : 0,
+      teacher_effective_peak_registered: tPeak,
       teacher_effective_semester_count: tSum ? tSum.effective_semester_count : 0,
       teacher_total_course_count: tSum ? tSum.total_course_count : 0,
       teacher_snapshot_count: tSum ? tSum.max_snapshot_count : 0,
@@ -405,9 +422,11 @@
     const cls =
       level === "low" ? "bench-low"
       : level === "high" ? "bench-high"
+      : level === "low_sample" ? "bench-low-sample"
       : level === "normal" ? "bench-normal"
       : "bench-none";
     const parts = [];
+    if (level === "low_sample") parts.push(`高點人數不足 ${BENCHMARK_MIN_SAMPLE_PEAK} 人，僅供參考`);
     if (scope) parts.push(`基準：${scope}${mean !== null && mean !== undefined ? ` ${fmtPct(mean)}` : ""}`);
     if (diff !== null && diff !== undefined) {
       const pp = diff * 100;
@@ -984,13 +1003,21 @@
       });
       const nonNull = filtered.filter((x) => x[sortBy] !== null && x[sortBy] !== undefined);
       const nulls = filtered.filter((x) => x[sortBy] === null || x[sortBy] === undefined);
-      nonNull.sort((a, b) => {
-        const av = a[sortBy];
-        const bv = b[sortBy];
-        if (typeof av === "string") return reverse ? bv.localeCompare(av) : av.localeCompare(bv);
-        return reverse ? bv - av : av - bv;
-      });
-      const ordered = nonNull.concat(nulls);
+      let ordered;
+      if (sortBy === "composite_drop_rate") {
+        const cmp = (a, b) => (reverse ? b[sortBy] - a[sortBy] : a[sortBy] - b[sortBy]);
+        const sufficient = nonNull.filter((x) => Number(x.effective_peak_registered || 0) >= BENCHMARK_MIN_SAMPLE_PEAK).sort(cmp);
+        const lowSample = nonNull.filter((x) => Number(x.effective_peak_registered || 0) < BENCHMARK_MIN_SAMPLE_PEAK).sort(cmp);
+        ordered = sufficient.concat(lowSample, nulls);
+      } else {
+        nonNull.sort((a, b) => {
+          const av = a[sortBy];
+          const bv = b[sortBy];
+          if (typeof av === "string") return reverse ? bv.localeCompare(av) : av.localeCompare(bv);
+          return reverse ? bv - av : av - bv;
+        });
+        ordered = nonNull.concat(nulls);
+      }
       const pageSize = Math.max(1, Number(sp.get("page_size") || 50));
       const totalPages = Math.max(1, Math.ceil(ordered.length / pageSize));
       const page = Math.max(1, Math.min(totalPages, Number(sp.get("page") || 1)));
@@ -1092,13 +1119,22 @@
       const reverse = (sp.get("sort_dir") || "desc") !== "asc";
       const nonNull = filtered.filter((x) => x[sortBy] !== null && x[sortBy] !== undefined);
       const nulls = filtered.filter((x) => x[sortBy] === null || x[sortBy] === undefined);
-      nonNull.sort((a, b) => {
-        const av = a[sortBy];
-        const bv = b[sortBy];
-        if (typeof av === "string") return reverse ? bv.localeCompare(av) : av.localeCompare(bv);
-        return reverse ? bv - av : av - bv;
-      });
-      const ordered = nonNull.concat(nulls);
+      let ordered;
+      if (sortBy === "teacher_composite_drop_rate" || sortBy === "composite_drop_rate") {
+        const peakKey = sortBy === "teacher_composite_drop_rate" ? "teacher_effective_peak_registered" : "peak_registered";
+        const cmp = (a, b) => (reverse ? b[sortBy] - a[sortBy] : a[sortBy] - b[sortBy]);
+        const sufficient = nonNull.filter((x) => Number(x[peakKey] || 0) >= BENCHMARK_MIN_SAMPLE_PEAK).sort(cmp);
+        const lowSample = nonNull.filter((x) => Number(x[peakKey] || 0) < BENCHMARK_MIN_SAMPLE_PEAK).sort(cmp);
+        ordered = sufficient.concat(lowSample, nulls);
+      } else {
+        nonNull.sort((a, b) => {
+          const av = a[sortBy];
+          const bv = b[sortBy];
+          if (typeof av === "string") return reverse ? bv.localeCompare(av) : av.localeCompare(bv);
+          return reverse ? bv - av : av - bv;
+        });
+        ordered = nonNull.concat(nulls);
+      }
       const pageSize = Math.max(1, Number(sp.get("page_size") || 50));
       const totalPages = Math.max(1, Math.ceil(ordered.length / pageSize));
       const page = Math.max(1, Math.min(totalPages, Number(sp.get("page") || 1)));
@@ -2090,8 +2126,13 @@
   }
 
   function renderCourseDropCell(c) {
-    if (c.semester_has_drop_data === false || c.composite_drop_rate === null || c.composite_drop_rate === undefined) {
-      return `<span class="meta-note">—</span>`;
+    if (
+      c.semester_has_drop_data === false ||
+      Number(c.peak_registered || 0) <= 0 ||
+      c.composite_drop_rate === null ||
+      c.composite_drop_rate === undefined
+    ) {
+      return `<span class="meta-note" title="無有效選課人數變動樣本">—</span>`;
     }
     return `
       <div class="rate-stack" title="${escapeHtml(formatCompositeTooltip(c))}">
@@ -2109,13 +2150,14 @@
     }
     const bench = state.insightsMeta?.benchmarks?.overall || null;
     const diff = bench ? Number((c.teacher_composite_drop_rate - bench.mean).toFixed(4)) : null;
+    const sampleTip = `僅統計高點人數大於 0 且具多筆快照之有效課程（有效高點累計 ${fmtNum(c.teacher_effective_peak_registered || 0)} 人次）`;
     return `
-      <div class="rate-stack">
+      <div class="rate-stack" title="${escapeHtml(sampleTip)}">
         <div class="rate-top">
           <span>${fmtPct(c.teacher_composite_drop_rate)}</span>
           ${benchmarkBadgeHtml(c.teacher_benchmark_level, c.teacher_benchmark_label, bench?.scope || "全校平均", bench?.mean ?? null, diff)}
         </div>
-        <div class="metric-sub">${fmtNum(c.teacher_effective_course_count)} 門 / ${fmtNum(c.teacher_effective_semester_count)} 學期</div>
+        <div class="metric-sub">有效 ${fmtNum(c.teacher_effective_course_count)} 門 / ${fmtNum(c.teacher_effective_semester_count)} 學期</div>
       </div>`;
   }
 

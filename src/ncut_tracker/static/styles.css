@@ -172,7 +172,7 @@ body {
 }
 
 .topbar-inner {
-  max-width: 1380px;
+  max-width: 1520px;
   margin: 0 auto;
   padding: 14px 24px;
   display: flex;
@@ -254,8 +254,8 @@ body {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 5px;
+  padding: 4px 8px;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
@@ -293,8 +293,8 @@ body {
 }
 
 .search-wide {
-  min-width: 260px;
-  flex: 1;
+  min-width: 210px;
+  flex: 1 1 210px;
 }
 
 .btn {
@@ -429,7 +429,7 @@ body {
 
 /* Tab Bar */
 .tab-nav {
-  max-width: 1380px;
+  max-width: 1520px;
   margin: 0 auto;
   padding: 0 24px;
   display: flex;
@@ -461,7 +461,7 @@ body {
 
 /* Main Content */
 .main-container {
-  max-width: 1380px;
+  max-width: 1520px;
   margin: 0 auto;
   padding: 20px 24px 48px;
 }
@@ -504,7 +504,7 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 12px;
+  gap: 10px;
   margin-bottom: 16px;
 }
 
@@ -793,7 +793,7 @@ body {
 }
 
 .site-footer-inner {
-  max-width: 1380px;
+  max-width: 1520px;
   margin: 0 auto;
   padding: 18px 24px;
   display: flex;
@@ -983,6 +983,11 @@ body {
 .bench-high {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.bench-low-sample {
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .bench-none {

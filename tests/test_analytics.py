@@ -748,3 +748,67 @@ def test_effective_semester_excludes_zero_change_history(tmp_path: Path) -> None
     assert all_sems["114-1"]["has_drop_data"] is False
     assert all_sems["114-1"]["composite_drop_rate"] is None
     assert all_sems["115-1"]["has_drop_data"] is True
+
+
+def test_zero_peak_course_excluded_and_low_sample_sorted_after_sufficient(tmp_path: Path) -> None:
+    from ncut_tracker.analytics import classify_drop_level
+
+    db_path = tmp_path / "zero_peak_low_sample.db"
+    init_db(db_path)
+
+    # 9001: 全程 0 人但有上限 40（不應取得先驗值或標示偏高）
+    # 9002: 極小樣本 高點 2 -> 0（應標示樣本少，且排序於足量樣本之後）
+    # 9003: 足量樣本 高點 40 -> 36（有效樣本，排序應優於極小樣本 9002）
+    # 9004: 足量樣本 高點 40 -> 40（壓低基準平均，檢驗 9001 / 9002 不會誤標偏高）
+    snaps = [
+        ("2026-12-21T01:00:00+08:00", [("9001", "零人老師", 0, 40), ("9002", "小樣本老師", 2, 40), ("9003", "一般老師", 40, 40), ("9004", "穩定老師", 40, 40)]),
+        ("2026-12-22T01:00:00+08:00", [("9001", "零人老師", 0, 40), ("9002", "小樣本老師", 0, 40), ("9003", "一般老師", 36, 40), ("9004", "穩定老師", 40, 40)]),
+    ]
+    for ts, rows in snaps:
+        rid = create_scrape_run(db_path, schyy="115", smt="2", scope_type="all")
+        save_scraped_courses(
+            db_path,
+            run_id=rid,
+            schyy="115",
+            smt="2",
+            captured_at=ts,
+            courses=[
+                {
+                    "code": code,
+                    "title_zh": f"課程{code}",
+                    "raw_title": f"課程{code}(四技日間部)",
+                    "division_name": "四技日間部",
+                    "cap": cap,
+                    "registered": reg,
+                    "teacher": teacher,
+                    "course_type": "選修",
+                }
+                for code, teacher, reg, cap in rows
+            ],
+        )
+        finish_scrape_run(db_path, rid, status="completed", total_pages=1, completed_pages=1, courses_count=len(rows))
+
+    q_res = query_courses(db_path, schyy="115", smt="2", sort_by="teacher_composite_drop_rate", sort_dir="desc")
+    items = q_res["items"]
+    by_code = {x["code"]: x for x in items}
+
+    # 高點 0 課程不得產生退選率或誤標為偏高
+    assert by_code["9001"]["churn_rate"] is None
+    assert by_code["9001"]["raw_composite_drop_rate"] is None
+    assert by_code["9001"]["composite_drop_rate"] is None
+    assert by_code["9001"]["benchmark_level"] == "no_data"
+
+    # 極小樣本課程與老師皆應標記為 low_sample（樣本少）
+    assert by_code["9002"]["benchmark_level"] == "low_sample"
+    assert by_code["9002"]["benchmark_label"] == "樣本少"
+    assert by_code["9002"]["teacher_benchmark_level"] == "low_sample"
+    assert by_code["9002"]["teacher_effective_peak_registered"] == 2
+
+    # 足量樣本老師（9003、9004）應排在小樣本老師（9002）之前，無資料（9001）排最後
+    codes_order = [x["code"] for x in items]
+    assert codes_order == ["9003", "9004", "9002", "9001"]
+
+    # 直接呼叫 classify_drop_level 指定 sample_size < 5 亦應回傳樣本少
+    low_s = classify_drop_level(0.12, {"scope": "全校平均", "mean": 0.005, "std": 0.01}, sample_size=2)
+    assert low_s["level"] == "low_sample"
+    assert low_s["label"] == "樣本少"

@@ -25,6 +25,7 @@ COMPOSITE_WEIGHT_CUMULATIVE = 0.35
 COMPOSITE_WEIGHT_CHURN = 0.15
 COMPOSITE_PRIOR_STRENGTH = 15.0
 BENCHMARK_MIN_COURSES = 20
+BENCHMARK_MIN_SAMPLE_PEAK = 5
 
 _INSIGHTS_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 
@@ -376,6 +377,9 @@ def apply_bayesian_composite_drop_rate(metrics: list[dict[str, Any]]) -> float |
     """為學期內每門課程計算並寫入經貝氏平滑後之綜合退選率，回傳學期先驗均值。"""
     prior = compute_semester_composite_prior(metrics)
     for m in metrics:
+        if int(m.get("peak_registered") or 0) <= 0:
+            m["composite_drop_rate"] = None
+            continue
         m["composite_drop_rate"] = _apply_bayesian_shrinkage(
             m.get("raw_composite_drop_rate"),
             m.get("peak_registered", 0),
@@ -481,17 +485,18 @@ def compute_course_metrics(
 
         if peak_registered > 0:
             drop_rate = round(drop_from_peak / peak_registered, 4)
+            denom = cap if (cap is not None and cap > 0) else peak_registered
+            if denom > 0:
+                churn_rate = round((cumulative_adds + cumulative_drops) / denom, 4)
 
         total_ever = initial_registered + cumulative_adds
         if total_ever > 0:
             cumulative_drop_rate = round(cumulative_drops / total_ever, 4)
 
-        denom = cap if (cap is not None and cap > 0) else peak_registered
-        if denom > 0:
-            churn_rate = round((cumulative_adds + cumulative_drops) / denom, 4)
-
-    raw_composite_drop_rate = _compute_raw_composite_drop_rate(
-        drop_rate, cumulative_drop_rate, churn_rate
+    raw_composite_drop_rate = (
+        _compute_raw_composite_drop_rate(drop_rate, cumulative_drop_rate, churn_rate)
+        if peak_registered > 0
+        else None
     )
 
     department, grades, sections = parse_class_hierarchy(
@@ -947,11 +952,28 @@ def query_courses(
     except Exception:
         enriched_filtered = filtered
 
-    # 先將 None 永遠排到最後，其餘依方向排序
+    # 先將 None 永遠排到最後；退選率排序另將極小樣本 (< BENCHMARK_MIN_SAMPLE_PEAK) 排於足量樣本之後
     non_null = [x for x in enriched_filtered if x.get(key_name) is not None]
     null_items = [x for x in enriched_filtered if x.get(key_name) is None]
-    non_null.sort(key=lambda x: x[key_name], reverse=reverse)
-    ordered = non_null + null_items
+    if key_name == "teacher_composite_drop_rate":
+        sufficient = [
+            x for x in non_null if int(x.get("teacher_effective_peak_registered") or 0) >= BENCHMARK_MIN_SAMPLE_PEAK
+        ]
+        low_sample = [
+            x for x in non_null if int(x.get("teacher_effective_peak_registered") or 0) < BENCHMARK_MIN_SAMPLE_PEAK
+        ]
+        sufficient.sort(key=lambda x: x[key_name], reverse=reverse)
+        low_sample.sort(key=lambda x: x[key_name], reverse=reverse)
+        ordered = sufficient + low_sample + null_items
+    elif key_name == "composite_drop_rate":
+        sufficient = [x for x in non_null if int(x.get("peak_registered") or 0) >= BENCHMARK_MIN_SAMPLE_PEAK]
+        low_sample = [x for x in non_null if int(x.get("peak_registered") or 0) < BENCHMARK_MIN_SAMPLE_PEAK]
+        sufficient.sort(key=lambda x: x[key_name], reverse=reverse)
+        low_sample.sort(key=lambda x: x[key_name], reverse=reverse)
+        ordered = sufficient + low_sample + null_items
+    else:
+        non_null.sort(key=lambda x: x[key_name], reverse=reverse)
+        ordered = non_null + null_items
 
     total = len(ordered)
     page_size = max(1, min(500, int(page_size)))
@@ -1994,8 +2016,10 @@ def resolve_benchmark_for_course_type(
 def classify_drop_level(
     rate: float | None,
     benchmark: dict[str, Any] | None,
+    *,
+    sample_size: int | None = None,
 ) -> dict[str, Any]:
-    """依綜合退選率相對基準平均與標準差判定 偏低 / 普通 / 偏高。"""
+    """依綜合退選率相對基準平均與樣本數判定 偏低 / 普通 / 偏高 / 樣本少。"""
     if rate is None or benchmark is None:
         return {
             "level": "no_data",
@@ -2007,6 +2031,14 @@ def classify_drop_level(
     mean_val = float(benchmark["mean"])
     rate_val = float(rate)
     diff = round(rate_val - mean_val, 4)
+    if sample_size is not None and int(sample_size) < BENCHMARK_MIN_SAMPLE_PEAK:
+        return {
+            "level": "low_sample",
+            "label": "樣本少",
+            "diff": diff,
+            "benchmark_scope": benchmark.get("scope", "全校平均"),
+            "benchmark_mean": round(mean_val, 4),
+        }
     # 退選率呈右偏分佈，以相對比例搭配最小絕對差值避免「偏低」不可達
     if rate_val <= mean_val * 0.65 and diff <= -0.0015:
         level, label = "low", "偏低"
@@ -2176,7 +2208,11 @@ def build_cross_semester_insights(db_path: str | Path | None) -> dict[str, Any]:
         frs = [float(x["fill_rate"]) for x in capped if x.get("fill_rate") is not None]
 
         agg_all = _aggregate_drop_metrics_raw(eff_items, global_prior)
-        bench = classify_drop_level(agg_all["composite_drop_rate"], benchmarks.get("overall"))
+        bench = classify_drop_level(
+            agg_all["composite_drop_rate"],
+            benchmarks.get("overall"),
+            sample_size=agg_all["effective_peak_registered"],
+        )
 
         # 依修別拆解
         by_type_groups: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
@@ -2200,7 +2236,11 @@ def build_cross_semester_insights(db_path: str | Path | None) -> dict[str, Any]:
             ]
             g_agg = _aggregate_drop_metrics_raw(g_eff, global_prior)
             ct_bench = resolve_benchmark_for_course_type(benchmarks, ct)
-            g_cls = classify_drop_level(g_agg["composite_drop_rate"], ct_bench)
+            g_cls = classify_drop_level(
+                g_agg["composite_drop_rate"],
+                ct_bench,
+                sample_size=g_agg["effective_peak_registered"],
+            )
             g_frs = [float(x["fill_rate"]) for x in g_all if x.get("fill_rate") is not None]
             by_course_type_rows.append(
                 {
@@ -2229,7 +2269,11 @@ def build_cross_semester_insights(db_path: str | Path | None) -> dict[str, Any]:
             g_agg = _aggregate_drop_metrics_raw(g_eff, global_prior)
             primary_ct = (g_all[0].get("course_type") or "").strip()
             ct_bench = resolve_benchmark_for_course_type(benchmarks, primary_ct)
-            g_cls = classify_drop_level(g_agg["composite_drop_rate"], ct_bench)
+            g_cls = classify_drop_level(
+                g_agg["composite_drop_rate"],
+                ct_bench,
+                sample_size=g_agg["effective_peak_registered"],
+            )
             g_frs = [float(x["fill_rate"]) for x in g_all if x.get("fill_rate") is not None]
             by_subject_rows.append(
                 {
@@ -2313,6 +2357,7 @@ def build_cross_semester_insights(db_path: str | Path | None) -> dict[str, Any]:
     teacher_profiles.sort(
         key=lambda r: (
             0 if r["composite_drop_rate"] is not None else 1,
+            0 if int(r.get("effective_peak_registered") or 0) >= BENCHMARK_MIN_SAMPLE_PEAK else 1,
             -(r["composite_drop_rate"] or 0.0),
             -r["total_registered"],
             r["teacher"],
@@ -2355,9 +2400,10 @@ def _enrich_course_with_insights(
     teacher_index: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     has_drop_data = bool(obs_info.get("has_drop_data")) if obs_info else (item.get("raw_composite_drop_rate") is not None)
+    peak_val = int(item.get("peak_registered") or 0)
     ct_bench = resolve_benchmark_for_course_type(benchmarks, item.get("course_type", ""))
-    course_rate = item.get("composite_drop_rate") if has_drop_data else None
-    course_cls = classify_drop_level(course_rate, ct_bench)
+    course_rate = item.get("composite_drop_rate") if (has_drop_data and peak_val > 0) else None
+    course_cls = classify_drop_level(course_rate, ct_bench, sample_size=peak_val)
 
     names = _split_teachers(item.get("teacher", ""))
     primary_name = names[0] if names else ""
@@ -2377,6 +2423,7 @@ def _enrich_course_with_insights(
         out["teacher_benchmark_level"] = t_summary.get("benchmark_level", "no_data")
         out["teacher_benchmark_label"] = t_summary.get("benchmark_label", "無資料")
         out["teacher_effective_course_count"] = t_summary.get("effective_course_count", 0)
+        out["teacher_effective_peak_registered"] = t_summary.get("effective_peak_registered", 0)
         out["teacher_effective_semester_count"] = t_summary.get("effective_semester_count", 0)
         out["teacher_total_course_count"] = t_summary.get("total_course_count", 0)
         out["teacher_snapshot_count"] = t_summary.get("max_snapshot_count", 0)
@@ -2387,6 +2434,7 @@ def _enrich_course_with_insights(
         out["teacher_benchmark_level"] = "no_data"
         out["teacher_benchmark_label"] = "無資料"
         out["teacher_effective_course_count"] = 0
+        out["teacher_effective_peak_registered"] = 0
         out["teacher_effective_semester_count"] = 0
         out["teacher_total_course_count"] = 0
         out["teacher_snapshot_count"] = 0
@@ -2473,8 +2521,15 @@ def query_teachers(
 
     non_null = [x for x in filtered if x.get(key_name) is not None]
     null_items = [x for x in filtered if x.get(key_name) is None]
-    non_null.sort(key=lambda x: x[key_name], reverse=reverse)
-    ordered = non_null + null_items
+    if key_name == "composite_drop_rate":
+        sufficient = [x for x in non_null if int(x.get("effective_peak_registered") or 0) >= BENCHMARK_MIN_SAMPLE_PEAK]
+        low_sample = [x for x in non_null if int(x.get("effective_peak_registered") or 0) < BENCHMARK_MIN_SAMPLE_PEAK]
+        sufficient.sort(key=lambda x: x[key_name], reverse=reverse)
+        low_sample.sort(key=lambda x: x[key_name], reverse=reverse)
+        ordered = sufficient + low_sample + null_items
+    else:
+        non_null.sort(key=lambda x: x[key_name], reverse=reverse)
+        ordered = non_null + null_items
 
     total = len(ordered)
     page_size = max(1, min(200, int(page_size)))
